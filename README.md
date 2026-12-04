@@ -1,0 +1,79 @@
+# Conversor de Áudio
+
+Conversor e compressor de áudio que roda 100% no seu computador. Usa o **FFmpeg nativo**
+para processar, transmite arquivos em disco (memória constante, mesmo com 800 MB+) e não envia
+nada para a internet.
+
+## Recursos
+
+- Formatos de entrada e saída: MP3, WAV, AAC, FLAC, OGG, OPUS e M4A
+- Meta de tamanho (ex.: 800 MB → 45 MB): a taxa de bits é calculada pela duração, codec e meta
+- Presets: Máxima qualidade, Equilibrado, Alta compressão e Personalizado
+- Metadados extraídos: duração, taxa, codec, amostragem, canais e tamanho
+- Arrastar e soltar, conversão em lote, progresso em tempo real, cancelamento
+- Comparação A/B (original × convertido) com a mesma posição de reprodução
+- Downloads individuais; os originais nunca são alterados
+- Opção de manter ou remover tags e capa
+
+## Requisitos
+
+- Node.js 18.17 ou superior (sem dependências npm)
+- FFmpeg e ffprobe com os codificadores `libmp3lame`, `libvorbis`, `libopus`, `aac` e `flac`
+  (o build padrão da maioria das distribuições já inclui todos)
+
+## Uso
+
+```bash
+npm start
+```
+
+Abra http://127.0.0.1:4173 no navegador.
+
+Variáveis de ambiente (opcionais):
+
+| Variável | Padrão | Função |
+| --- | --- | --- |
+| `PORT` | `4173` | Porta HTTP |
+| `HOST` | `127.0.0.1` | Interface. Mantenha o padrão: o servidor não tem autenticação |
+| `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | Caminho dos binários |
+| `MAX_CONCURRENCY` | metade dos núcleos (máx. 3) | Conversões simultâneas |
+| `MAX_UPLOAD_BYTES` | 4 GB | Limite por arquivo |
+| `FILE_TTL_HOURS` | 6 | Tempo até remover arquivos inativos |
+
+## Como a meta de tamanho funciona
+
+1. Calcula o orçamento de bits: `(meta − capa − cabeçalhos) ÷ duração`.
+2. Ajusta pelo overhead do contêiner de cada codec e por uma margem de 1%.
+3. Limita a taxa ao máximo do codec e à taxa da origem (aumentar a taxa acima da original não melhora o som).
+4. Em taxas muito baixas, converte para mono, que soa melhor do que estéreo na mesma taxa.
+5. Quando a meta é menor que a taxa mínima do codec, o aplicativo avisa e sugere Opus.
+
+FLAC e WAV são sem perda: não controlam tamanho. O aplicativo estima o tamanho e avisa quando a meta não pode ser atingida.
+
+MB é decimal (1 MB = 1 000 000 bytes), o mesmo critério de taxas de bits.
+
+## Testes
+
+```bash
+npm test
+```
+
+Os testes cobrem as regras de bitrate (`test/planner.test.js`) e a API de ponta a ponta com
+FFmpeg real em todos os formatos, verificando cada saída com ffprobe (`test/api.test.js`).
+
+## Estrutura
+
+```
+server.js            servidor HTTP (stdlib), uploads por streaming, Range para o player
+lib/ffmpeg.js        probe de metadados, montagem de argumentos e progresso do FFmpeg
+lib/store.js         arquivos temporários, fila de conversões, limpeza
+shared/planner.js    regras de codec e planejamento de bitrate (servidor e navegador)
+public/              interface (HTML, CSS e JS sem build)
+test/                testes unitários e de integração
+```
+
+## Privacidade
+
+- Arquivos ficam em uma pasta temporária privada (`0700`) criada no início e apagada ao encerrar.
+- O servidor escuta apenas em `127.0.0.1`, e requisições de outras origens são rejeitadas.
+- Tags e capa são removidas quando a opção de metadados está desligada.

@@ -1,0 +1,251 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createStore, HttpError, MAX_CONCURRENCY } from './lib/store.js';
+import { checkFfmpeg } from './lib/ffmpeg.js';
+
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIRS = { '/': path.join(ROOT, 'public'), '/shared/': path.join(ROOT, 'shared') };
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json',
+};
+const AUDIO_MIME = {
+  mp3: 'audio/mpeg', wav: 'audio/wav', aac: 'audio/aac', m4a: 'audio/mp4', flac: 'audio/flac',
+  ogg: 'audio/ogg', opus: 'audio/ogg', oga: 'audio/ogg', mp4: 'video/mp4', mov: 'video/quicktime',
+  webm: 'video/webm', mkv: 'video/x-matroska',
+};
+
+export function createServer({ workspace, port = 0, host = '127.0.0.1' } = {}) {
+  const store = createStore({ workspace: workspace ?? path.join(os.tmpdir(), `conversor-audio-${process.pid}`) });
+  const sweeper = setInterval(() => store.sweep().catch(() => {}), 10 * 60 * 1000);
+  sweeper.unref();
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      await route(req, res, store);
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      if (status === 500) console.error(err);
+      if (!res.headersSent) sendJson(res, status, { error: err instanceof HttpError ? err.message : 'Erro interno.' });
+      else res.destroy();
+    }
+  });
+  server.requestTimeout = 0;   // uploads de 800 MB+ podem demorar
+  server.headersTimeout = 60_000;
+  server.keepAliveTimeout = 65_000;
+
+  server.listen(port, host);
+  const close = async () => {
+    clearInterval(sweeper);
+    await new Promise((r) => server.close(r));
+    await store.shutdown();
+  };
+  return { server, store, close };
+}
+
+async function route(req, res, store) {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+  const method = req.method;
+
+  // Proteção contra requisições de outros sites (CSRF) em rotas que alteram estado.
+  if (['POST', 'DELETE'].includes(method)) {
+    const origin = req.headers.origin;
+    if (origin && origin !== `http://${req.headers.host}`) throw new HttpError(403, 'Origem não permitida.');
+  }
+
+  if (method === 'GET' && p === '/api/health') {
+    const ff = await checkFfmpeg();
+    return sendJson(res, ff.ok ? 200 : 500, { ...ff, concurrency: MAX_CONCURRENCY });
+  }
+
+  if (method === 'POST' && p === '/api/files') {
+    let name = 'audio';
+    try {
+      name = decodeURIComponent(req.headers['x-file-name'] || 'audio');
+    } catch {
+      throw new HttpError(400, 'Nome de arquivo inválido.');
+    }
+    const declared = Number(req.headers['content-length']) || 0;
+    const file = await store.saveUpload(req, { name, declaredSize: declared });
+    return sendJson(res, 201, { file });
+  }
+
+  let m = /^\/api\/files\/([0-9a-f-]{36})(\/audio)?$/.exec(p);
+  if (m) {
+    const id = m[1];
+    if (method === 'DELETE' && !m[2]) {
+      await store.removeFile(id);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === 'GET' && m[2]) {
+      const file = store.getFile(id);
+      return serveMedia(req, res, file.inputPath, file.name, false);
+    }
+  }
+
+  if (method === 'POST' && p === '/api/jobs') {
+    const body = await readJson(req);
+    const job = store.createJob(String(body.fileId || ''), body.settings || {});
+    return sendJson(res, 201, { job });
+  }
+
+  m = /^\/api\/jobs\/([0-9a-f-]{36})(\/download|\/audio)?$/.exec(p);
+  if (m) {
+    const id = m[1];
+    if (method === 'GET' && !m[2]) {
+      const { job, file } = store.jobOf(id);
+      return sendJson(res, 200, { job: store.publicJob(job, file) });
+    }
+    if (method === 'DELETE' && !m[2]) {
+      store.cancelJob(id);
+      return sendJson(res, 200, { ok: true });
+    }
+    if (method === 'GET' && m[2]) {
+      const { job } = store.jobOf(id);
+      if (job.status !== 'done') throw new HttpError(409, 'Conversão ainda não concluída.');
+      const download = m[2] === '/download';
+      return serveMedia(req, res, job.outputPath, job.outputName, download);
+    }
+  }
+
+  if (method === 'GET' || method === 'HEAD') return serveStatic(req, res, p);
+  throw new HttpError(404, 'Não encontrado.');
+}
+
+async function serveStatic(req, res, p) {
+  const shared = p.startsWith('/shared/');
+  const base = shared ? PUBLIC_DIRS['/shared/'] : PUBLIC_DIRS['/'];
+  const relPath = shared ? p.slice('/shared/'.length) : (p === '/' ? 'index.html' : p.slice(1));
+  const filePath = path.normalize(path.join(base, relPath));
+  if (!filePath.startsWith(base + path.sep) && filePath !== base) throw new HttpError(404, 'Não encontrado.');
+  let stat;
+  try {
+    stat = await fsp.stat(filePath);
+  } catch {
+    throw new HttpError(404, 'Não encontrado.');
+  }
+  if (!stat.isFile()) throw new HttpError(404, 'Não encontrado.');
+  res.writeHead(200, {
+    'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream',
+    'Content-Length': stat.size,
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy': "default-src 'self'; style-src 'self'; media-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'",
+  });
+  if (req.method === 'HEAD') return res.end();
+  fs.createReadStream(filePath).pipe(res);
+}
+
+// Serve áudio com suporte a Range (necessário para o player buscar posições em arquivos grandes).
+async function serveMedia(req, res, filePath, name, download) {
+  let stat;
+  try {
+    stat = await fsp.stat(filePath);
+  } catch {
+    throw new HttpError(404, 'Arquivo não encontrado.');
+  }
+  const ext = path.extname(filePath).slice(1).toLowerCase();
+  const headers = {
+    'Content-Type': AUDIO_MIME[ext] || 'application/octet-stream',
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(name)}`,
+  };
+  const range = req.headers.range;
+  if (range) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+    if (!m || (m[1] === '' && m[2] === '')) {
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      return res.end();
+    }
+    let start;
+    let end;
+    if (m[1] === '') {
+      const suffix = Number(m[2]);
+      start = Math.max(0, stat.size - suffix);
+      end = stat.size - 1;
+    } else {
+      start = Number(m[1]);
+      end = m[2] === '' ? stat.size - 1 : Math.min(Number(m[2]), stat.size - 1);
+    }
+    if (start > end || start >= stat.size) {
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      return res.end();
+    }
+    res.writeHead(206, {
+      ...headers,
+      'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      'Content-Length': end - start + 1,
+    });
+    if (req.method === 'HEAD') return res.end();
+    return pipeStream(fs.createReadStream(filePath, { start, end }), res);
+  }
+  res.writeHead(200, { ...headers, 'Content-Length': stat.size });
+  if (req.method === 'HEAD') return res.end();
+  return pipeStream(fs.createReadStream(filePath), res);
+}
+
+function pipeStream(stream, res) {
+  stream.on('error', () => res.destroy());
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => {
+      data += c;
+      if (data.length > 64 * 1024) reject(new HttpError(413, 'Requisição grande demais.'));
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(data || '{}'));
+      } catch {
+        reject(new HttpError(400, 'JSON inválido.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store',
+  });
+  res.end(payload);
+}
+
+// Execução direta: node server.js
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const port = Number(process.env.PORT) || 4173;
+  const host = process.env.HOST || '127.0.0.1';
+  const ff = await checkFfmpeg();
+  if (!ff.ok) {
+    console.error(`Erro: ${ff.error} Instale o FFmpeg (ex.: sudo apt install ffmpeg) ou defina FFMPEG_PATH.`);
+    process.exit(1);
+  }
+  const { close } = createServer({ port, host });
+  const shutdown = async () => {
+    await close();
+    process.exit(0);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  console.log(`Conversor de Áudio em http://${host}:${port}  (FFmpeg ${ff.version})`);
+}

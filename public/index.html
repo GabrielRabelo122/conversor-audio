@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Converta e comprima áudios no seu computador. Nada é enviado para a internet.">
+  <title>Conversor de Áudio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231F4D41'/%3E%3Cpath d='M9 13v6M13 10v12M17 8v16M21 11v10M25 14v4' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <div>
+          <h1>Conversor de Áudio</h1>
+          <p class="tagline">Converta e comprima localmente. Seus arquivos não saem do seu computador.</p>
+        </div>
+      </div>
+      <div class="engine" id="engine" role="status">
+        <span class="dot" aria-hidden="true"></span><span id="engineText">Verificando FFmpeg…</span>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="work" aria-label="Arquivos">
+        <label class="drop" id="drop" for="fileInput">
+          <input id="fileInput" type="file" multiple hidden
+            accept=".mp3,.wav,.aac,.flac,.ogg,.oga,.opus,.m4a,.mp4,.mov,audio/*,video/mp4,video/quicktime">
+          <span class="drop-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
+          </span>
+          <strong class="drop-title">Solte os arquivos aqui</strong>
+          <span class="drop-sub">ou <span class="link-like">escolha no computador</span></span>
+          <span class="drop-formats">MP3 · WAV · AAC · FLAC · OGG · OPUS · M4A · até 4 GB por arquivo</span>
+        </label>
+
+        <div class="list-head" id="listHead" hidden>
+          <span id="listCount"></span>
+          <button type="button" class="ghost" id="clearAll">Limpar lista</button>
+        </div>
+        <p class="alert" id="alert" role="alert" hidden></p>
+        <ul class="files" id="files" aria-live="polite"></ul>
+      </section>
+
+      <aside class="panel" aria-label="Configurações">
+        <div class="group">
+          <h2>Formato de saída</h2>
+          <div class="chips formats" id="formats" role="radiogroup" aria-label="Formato de saída"></div>
+        </div>
+
+        <div class="group">
+          <h2>Qualidade</h2>
+          <div class="options" id="qualities" role="radiogroup" aria-label="Qualidade"></div>
+          <div class="custom" id="customBox" hidden>
+            <label for="kbps" class="custom-label">Taxa de bits <output id="kbpsOut" for="kbps"></output></label>
+            <input id="kbps" type="range" step="1">
+          </div>
+          <p class="hint" id="losslessHint" hidden>Formato sem perda: a qualidade é a do original.</p>
+        </div>
+
+        <div class="group">
+          <div class="row">
+            <h2>Tamanho alvo</h2>
+            <button type="button" class="switch" id="targetOn" role="switch" aria-checked="false" aria-label="Limitar tamanho de saída">
+              <span></span>
+            </button>
+          </div>
+          <div class="target" id="targetBox" hidden>
+            <div class="chips" id="targetChips"></div>
+            <label class="field">
+              <input id="targetMB" type="number" min="1" max="100000" step="1" inputmode="numeric" aria-label="Tamanho alvo em MB">
+              <span>MB</span>
+            </label>
+          </div>
+          <p class="hint">MB decimal (1 MB = 1 000 000 bytes). Com tamanho alvo, a taxa é calculada automaticamente pela duração.</p>
+        </div>
+
+        <div class="group row">
+          <div>
+            <h2>Manter metadados</h2>
+            <p class="hint">Título, artista, álbum e capa.</p>
+          </div>
+          <button type="button" class="switch on" id="keepMeta" role="switch" aria-checked="true" aria-label="Manter metadados">
+            <span></span>
+          </button>
+        </div>
+
+        <div class="summary" id="summary"></div>
+
+        <button type="button" class="primary" id="convert" disabled>Converter</button>
+        <p class="fine">Os originais não são alterados. Os resultados ficam disponíveis para download até você remover os arquivos ou fechar o aplicativo.</p>
+      </aside>
+    </main>
+  </div>
+
+  <template id="rowTemplate">
+    <li class="file">
+      <div class="file-top">
+        <div class="file-id">
+          <div class="name"></div>
+          <div class="meta"></div>
+        </div>
+        <button type="button" class="icon remove" aria-label="Remover arquivo" title="Remover">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <div class="progress" hidden><span></span></div>
+      <div class="file-bottom">
+        <div class="status"></div>
+        <div class="actions"></div>
+      </div>
+      <div class="notes" hidden></div>
+      <div class="compare" hidden>
+        <div class="compare-head">
+          <div class="seg" role="radiogroup" aria-label="Qual áudio ouvir">
+            <button type="button" data-src="original" role="radio" aria-checked="true">Original</button>
+            <button type="button" data-src="converted" role="radio" aria-checked="false">Convertido</button>
+          </div>
+          <span class="compare-hint">Alterne sem perder a posição.</span>
+        </div>
+        <audio controls preload="metadata"></audio>
+        <dl class="compare-table"></dl>
+      </div>
+    </li>
+  </template>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
