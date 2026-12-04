@@ -1,0 +1,15 @@
+# Blueprint do Render: backend do Conversor de Áudio em Docker.
+services:
+  - type: web
+    name: conversor-audio-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: MAX_CONCURRENCY
+        value: "1"
+      - key: ALLOWED_ORIGINS
+        sync: false   # ex.: https://conversor-audio.netlify.app (definido no painel)
+      - key: FILE_TTL_HOURS
+        value: "2"

@@ -234,3 +234,30 @@ test('arquivo inexistente retorna 404 e remoção é idempotente', async () => {
   await srv.store.removeFile(file.id);
   assert.equal(srv.store.files.has(file.id), false);
 });
+
+test('CORS: origem em ALLOWED_ORIGINS recebe cabeçalhos e preflight; origem desconhecida é bloqueada', async () => {
+  process.env.ALLOWED_ORIGINS = 'https://conversor-teste.netlify.app/';
+  try {
+    const pre = await fetch(`${base}/api/files`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://conversor-teste.netlify.app',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type,x-file-name',
+      },
+    });
+    assert.equal(pre.status, 204);
+    assert.equal(pre.headers.get('access-control-allow-origin'), 'https://conversor-teste.netlify.app');
+    assert.match(pre.headers.get('access-control-allow-headers'), /X-File-Name/);
+
+    const health = await fetch(`${base}/api/health`, { headers: { Origin: 'https://conversor-teste.netlify.app' } });
+    assert.equal(health.headers.get('access-control-allow-origin'), 'https://conversor-teste.netlify.app');
+
+    const bad = await fetch(`${base}/api/health`, { headers: { Origin: 'https://evil.example' } });
+    assert.equal(bad.headers.get('access-control-allow-origin'), null);
+    const badPre = await fetch(`${base}/api/files`, { method: 'OPTIONS', headers: { Origin: 'https://evil.example' } });
+    assert.equal(badPre.status, 403);
+  } finally {
+    delete process.env.ALLOWED_ORIGINS;
+  }
+});

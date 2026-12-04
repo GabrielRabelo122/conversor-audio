@@ -1,6 +1,8 @@
 import { FORMATS, QUALITIES, planFromMeta, quantizeKbps, fmtMB } from '/shared/planner.js';
 
 const $ = (sel) => document.querySelector(sel);
+// Endereço do backend: vazio quando a interface é servida pelo próprio servidor.
+const API = (window.APP_CONFIG && window.APP_CONFIG.apiBase) || '';
 const nf = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
 const nfInt = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
 
@@ -242,7 +244,7 @@ function pumpUploads() {
 function upload(entry) {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/files');
+    xhr.open('POST', API + '/api/files');
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(entry.name));
     xhr.upload.onprogress = (ev) => {
@@ -258,7 +260,7 @@ function upload(entry) {
         entry.serverId = body.file.id;
         entry.meta = body.file.meta;
         entry.status = 'ready';
-        if (entry.removed) fetch(`/api/files/${entry.serverId}`, { method: 'DELETE' });
+        if (entry.removed) fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' });
       } else {
         entry.status = 'error';
         entry.error = body.error || `Falha no envio (${xhr.status}).`;
@@ -281,7 +283,7 @@ async function removeEntry(entry) {
   files.delete(entry.localId);
   entry.el?.remove();
   if (entry.serverId) {
-    fetch(`/api/files/${entry.serverId}`, { method: 'DELETE' }).catch(() => {});
+    fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' }).catch(() => {});
   }
   refreshSummary();
 }
@@ -302,7 +304,7 @@ function canConvert(entry) {
 
 async function startJob(entry) {
   try {
-    const res = await api('/api/jobs', { method: 'POST', body: { fileId: entry.serverId, settings: apiSettings() } });
+    const res = await api(API + '/api/jobs', { method: 'POST', body: { fileId: entry.serverId, settings: apiSettings() } });
     entry.job = res.job;
     entry.error = null;
   } catch (err) {
@@ -333,7 +335,7 @@ async function pollJobs() {
   }
   await Promise.all(active.map(async (entry) => {
     try {
-      const res = await api(`/api/jobs/${entry.job.id}`);
+      const res = await api(`${API}/api/jobs/${entry.job.id}`);
       entry.job = res.job;
     } catch (err) {
       entry.job = { ...entry.job, status: 'error', error: err.message };
@@ -345,7 +347,7 @@ async function pollJobs() {
 
 async function cancelJob(entry) {
   if (!entry.job) return;
-  await fetch(`/api/jobs/${entry.job.id}`, { method: 'DELETE' }).catch(() => {});
+  await fetch(`${API}/api/jobs/${entry.job.id}`, { method: 'DELETE' }).catch(() => {});
   pollJobs();
 }
 
@@ -497,7 +499,7 @@ function renderActions(entry) {
     listen.addEventListener('click', () => toggleCompare(entry));
     const a = document.createElement('a');
     a.className = 'btn solid';
-    a.href = `/api/jobs/${entry.job.id}/download`;
+    a.href = `${API}/api/jobs/${entry.job.id}/download`;
     a.setAttribute('download', entry.job.outputName);
     a.textContent = 'Baixar';
     nodes.push(listen, a);
@@ -537,8 +539,8 @@ function setCompareSrc(entry, which) {
   const t = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
   const playing = !audio.paused && !audio.ended;
   const url = which === 'converted' && entry.job?.status === 'done'
-    ? `/api/jobs/${entry.job.id}/audio`
-    : `/api/files/${entry.serverId}/audio`;
+    ? `${API}/api/jobs/${entry.job.id}/audio`
+    : `${API}/api/files/${entry.serverId}/audio`;
   entry.el.querySelectorAll('[data-src]').forEach((b) => {
     b.setAttribute('aria-checked', String(b.dataset.src === entry.compareSrc));
   });
@@ -703,7 +705,7 @@ function bindDrop() {
 
 async function checkEngine() {
   try {
-    const h = await api('/api/health');
+    const h = await api(API + '/api/health');
     el.engine.classList.add('ok');
     el.engineText.textContent = `FFmpeg ${h.version} · processamento local`;
   } catch (err) {

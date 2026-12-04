@@ -51,15 +51,48 @@ export function createServer({ workspace, port = 0, host = '127.0.0.1' } = {}) {
   return { server, store, close };
 }
 
+function allowedOrigins() {
+  return (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter(Boolean);
+}
+
+function safeHost(origin) {
+  try {
+    return new URL(origin).host;
+  } catch {
+    return null;
+  }
+}
+
 async function route(req, res, store) {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
   const method = req.method;
 
+  // CORS: só origens listadas em ALLOWED_ORIGINS (ex.: o site no Netlify) podem chamar a API de outro domínio.
+  const origin = req.headers.origin;
+  const allowed = allowedOrigins();
+  const originAllowed = !!origin && (allowed.includes(origin) || safeHost(origin) === req.headers.host);
+  if (origin && originAllowed) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition, Content-Range, Accept-Ranges, Content-Length');
+  }
+  if (method === 'OPTIONS') {
+    if (origin && !originAllowed) throw new HttpError(403, 'Origem não permitida.');
+    res.writeHead(204, {
+      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-File-Name',
+      'Access-Control-Max-Age': '600',
+    });
+    return res.end();
+  }
+
   // Proteção contra requisições de outros sites (CSRF) em rotas que alteram estado.
-  if (['POST', 'DELETE'].includes(method)) {
-    const origin = req.headers.origin;
-    if (origin && origin !== `http://${req.headers.host}`) throw new HttpError(403, 'Origem não permitida.');
+  if (['POST', 'DELETE'].includes(method) && origin && !originAllowed) {
+    throw new HttpError(403, 'Origem não permitida.');
   }
 
   if (method === 'GET' && p === '/api/health') {
