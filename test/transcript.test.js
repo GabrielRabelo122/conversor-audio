@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify, firstSentences, cleanSpeech } from '../public/video/transcript.js';
+import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify, firstSentences, cleanSpeech, dedupeRepeats, hookScore, hookStarts } from '../public/video/transcript.js';
 
 test('fim de frase: pontuação ou pausa de 0,5 s, nunca no meio da frase', () => {
   const segs = [
@@ -71,4 +71,22 @@ test('marcações do Whisper ([Música], ♪) não viram fala nem título', () =
 
 test('fim de frase ignora marcação', () => {
   assert.deepEqual(sentenceEnds([{ start: 0, end: 3, text: 'Oi.' }, { start: 3, end: 6, text: '[Música]' }]), [3]);
+});
+
+test('repetições em loop do Whisper são reduzidas', () => {
+  const t = dedupeRepeats('Você gosta. o que você quer dizer, o que você quer dizer, o que você quer dizer.');
+  assert.equal(t, 'Você gosta. o que você quer dizer.');
+  assert.equal(dedupeRepeats('nada se repete aqui'), 'nada se repete aqui');
+});
+
+test('gancho: pergunta, número e palavras de atenção pontuam; enchimento não', () => {
+  assert.ok(hookScore('Qual é o maior erro de 2 pessoas?') > hookScore('Então, né, aí a gente foi'));
+  assert.equal(hookScore(''), 0);
+  assert.ok(hookScore('O segredo que ninguém conta') >= 0.3);
+});
+
+test('título do take é a frase de gancho quando ela existe', () => {
+  const d = describeTake([{ start: 0, end: 3, text: 'A escola abre em março.' }, { start: 3, end: 6, text: 'Você sabe qual é o erro mais comum?' }]);
+  assert.equal(d.title, 'Você sabe qual é o erro mais comum?');
+  assert.equal(d.hook, d.title);
 });

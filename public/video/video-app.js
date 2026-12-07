@@ -2,7 +2,7 @@ import { Engine, EngineError } from './engine.js';
 import { probeMedia, extractPcm, probeKeyframes, runSync, exportTake, convertVideo, CONVERT_FORMATS, fmtClock, canCopyFor } from './pipeline.js';
 import { planTakes, detectPauses } from './planner-cuts.js';
 import { makeZip } from './zip.js';
-import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify } from './transcript.js';
+import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify, hookStarts } from './transcript.js';
 import { transcribeAudio, SAMPLE_RATE } from './transcribe-core.js';
 import { createTranscriber } from './transcribe-client.js';
 
@@ -143,7 +143,7 @@ $('analyze').onclick = async () => {
         }
       }
       S.transcript = segs;
-      S.plan = planTakes(vinfo.duration, { pauses, keyframes, sentenceEnds: segs ? sentenceEnds(segs) : [], min, max, target });
+      S.plan = planTakes(vinfo.duration, { pauses, keyframes, sentenceEnds: segs ? sentenceEnds(segs) : [], hooks: segs ? hookStarts(segs) : [], min, max, target });
       if (segs) S.plan.takes.forEach((t) => Object.assign(t, describeTake(segmentsInRange(segs, t.start, t.end))));
     } else {
       S.plan = { takes: [{ start: 0, end: vinfo.duration, reencode: false }], mode: 'unico' };

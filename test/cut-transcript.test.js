@@ -40,3 +40,15 @@ test('sem fala, o planejador continua igual: quadros-chave e pausas', () => {
   assert.equal(r.mode, 'quadros-chave');
   assert.ok(r.takes.every((t) => !t.reencode));
 });
+
+test('com ganchos disponíveis, os takes começam nos ganchos', () => {
+  const ends = [];
+  let t = 0; let k = 0;
+  while (t < 900) { t += 2.5 + (k % 4) * 0.7; ends.push(t); k++; }
+  const hooks = ends.filter((_, i) => i % 2 === 0).map((e) => ({ t: e + 0.1, score: 1 }));
+  const r = planTakes(900, { keyframes: kfs(900, 2), sentenceEnds: ends, hooks });
+  const hookTimes = hooks.map((h) => h.t);
+  r.takes.slice(1).forEach((tk) => {
+    assert.ok(Math.min(...hookTimes.map((x) => Math.abs(x - tk.start))) <= 0.5, `take começa em ${tk.start}, longe de um gancho`);
+  });
+});

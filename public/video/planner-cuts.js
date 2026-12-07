@@ -76,7 +76,22 @@ function pauseScore(t, pauses) {
  * sentenceEnds: tempos (s) onde a fala termina uma frase (vem da transcrição).
  * mode: 'quadros-chave' (todos copiam), 'misto' (alguns recodificam), 'exato' (grade de 0,25 s).
  */
-export function planTakes(duration, { pauses = [], keyframes = [], sentenceEnds = [], min = MIN_TAKE, max = MAX_TAKE, target = TARGET_TAKE } = {}) {
+/** Score do gancho mais próximo de t (até 0,5 s), com peso pela distância. hooks: [{t, score}]. */
+function bestHookNear(hooks, t) {
+  if (!hooks.length) return 0;
+  let lo = 0; let hi = hooks.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (hooks[mid].t < t - 0.5) lo = mid + 1; else hi = mid; }
+  let best = 0;
+  for (let i = lo; i < hooks.length && hooks[i].t <= t + 0.5; i++) {
+    // o bônus diminui com a distância: cortar exatamente no gancho vale mais
+    const w = 1 - Math.abs(hooks[i].t - t) / 0.5;
+    best = Math.max(best, hooks[i].score * w);
+  }
+  return best;
+}
+
+export function planTakes(duration, { pauses = [], keyframes = [], sentenceEnds = [], hooks = [], min = MIN_TAKE, max = MAX_TAKE, target = TARGET_TAKE } = {}) {
+  const hk = [...hooks].sort((a, b) => a.t - b.t);
   if (!(duration > 0)) return { takes: [], mode: 'nenhum' };
   if (duration <= max) return { takes: [{ start: 0, end: duration, reencode: false }], mode: 'unico' };
 
@@ -97,6 +112,8 @@ export function planTakes(duration, { pauses = [], keyframes = [], sentenceEnds 
       // fim de frase vale muito: o corte precisa vir depois da última palavra, não antes
       const since = sinceSentenceEnd(ends, t);
       if (since >= 0 && since <= 0.6) c -= 3;
+      // começar o próximo take num gancho prende mais a atenção
+      c -= 2 * bestHookNear(hk, t);
       if (!isKf(t)) c += 1.5; // corte fora de quadro-chave exige recodificar
       return Math.max(0, c);
     };
