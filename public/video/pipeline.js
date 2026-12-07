@@ -54,15 +54,21 @@ export async function probeMedia(engine, file) {
   }
 }
 
-/** Áudio mono 8 kHz (Int16Array) de um arquivo, para a análise de sincronia. */
-export async function extractPcm(engine, file, { duration, onProgress } = {}) {
+/**
+ * Áudio mono (Int16Array) de um arquivo. Padrão: 8 kHz, para a análise de sincronia.
+ * sr e um trecho (start, len em s) permitem extrair só o que a transcrição precisa.
+ */
+export async function extractPcm(engine, file, { duration, onProgress, sr = SR, start = 0, len = null } = {}) {
   const m = await engine.mount(file);
-  const out = '/a8k.pcm';
+  const out = '/a.pcm';
+  const span = len ?? duration;
+  const seek = start > 0 ? ['-ss', String(start)] : [];
+  const cut = len != null ? ['-t', String(len)] : [];
   try {
-    const r = await engine.exec(['-v', 'error', '-stats', '-i', m.path, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', String(SR), '-f', 's16le', '-y', out], {
+    const r = await engine.exec(['-v', 'error', '-stats', ...seek, '-i', m.path, ...cut, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', String(sr), '-f', 's16le', '-y', out], {
       onLine: (line) => {
         const t = parseProgressTime(line);
-        if (t != null && duration && onProgress) onProgress(Math.min(1, t / duration));
+        if (t != null && span && onProgress) onProgress(Math.min(1, t / span));
       },
     });
     if (r.code !== 0) throw new Error(`Não consegui extrair o áudio de "${file.name}". Ele tem trilha de áudio?`);

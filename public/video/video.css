@@ -43,3 +43,6 @@
 .engine-note { color: var(--ink-2); font-size: 14px; margin: 0 0 12px; }
 .foot { text-align: center; margin-top: 22px; }
 .chips button[aria-checked="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+
+/* trecho da fala de cada take */
+.t-excerpt { font-size: .85em; opacity: .8; margin-top: 2px; line-height: 1.35; }

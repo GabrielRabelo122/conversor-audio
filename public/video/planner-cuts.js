@@ -1,5 +1,7 @@
-// Planejador de cortes: divide um vídeo longo em takes de 40 s a 1 min 30 s,
-// preferindo cortar em pausas da fala e em quadros-chave (corte sem recodificar).
+// Planejador de cortes: divide um vídeo longo em takes de 40 s a 1 min 30 s.
+// Prefere cortar: (1) no fim de uma frase da fala, (2) numa pausa, (3) num quadro-chave
+// (corte sem recodificar). Cada take decide sozinho se precisa recodificar: só copia
+// quando começa num quadro-chave.
 export const MIN_TAKE = 40;
 export const MAX_TAKE = 90;
 export const TARGET_TAKE = 65;
@@ -34,6 +36,29 @@ export function detectPauses(pcm, sr, { minPause = 0.3 } = {}) {
   return out;
 }
 
+/** Quanto t está depois do fim de frase mais recente (s), ou Infinity se nenhum vem antes de t. */
+function sinceSentenceEnd(sorted, t) {
+  let lo = 0; let hi = sorted.length; // primeiro índice com valor > t
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] <= t) lo = mid + 1; else hi = mid;
+  }
+  return lo > 0 ? t - sorted[lo - 1] : Infinity;
+}
+
+/** Distância do valor t ao elemento mais próximo de um array ordenado. */
+function nearestDist(sorted, t) {
+  if (!sorted.length) return Infinity;
+  let lo = 0; let hi = sorted.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < t) lo = mid + 1; else hi = mid;
+  }
+  let d = Math.abs(sorted[lo] - t);
+  if (lo > 0) d = Math.min(d, Math.abs(sorted[lo - 1] - t));
+  return d;
+}
+
 function pauseScore(t, pauses) {
   // quanto o ponto t está dentro de uma pausa (0 a 1+), pausas longas valem mais
   let best = 0;
@@ -47,26 +72,46 @@ function pauseScore(t, pauses) {
 
 /**
  * Planeja os takes. Devolve { takes:[{start,end,reencode}], mode }.
- * keyframes: tempos (s) dos quadros-chave. Se nenhum plano cabe só com eles,
- * cai para uma grade de 0,25 s e marca reencode (corte exato, mais lento).
+ * keyframes: tempos (s) dos quadros-chave.
+ * sentenceEnds: tempos (s) onde a fala termina uma frase (vem da transcrição).
+ * mode: 'quadros-chave' (todos copiam), 'misto' (alguns recodificam), 'exato' (grade de 0,25 s).
  */
-export function planTakes(duration, { pauses = [], keyframes = [], min = MIN_TAKE, max = MAX_TAKE, target = TARGET_TAKE } = {}) {
+export function planTakes(duration, { pauses = [], keyframes = [], sentenceEnds = [], min = MIN_TAKE, max = MAX_TAKE, target = TARGET_TAKE } = {}) {
   if (!(duration > 0)) return { takes: [], mode: 'nenhum' };
   if (duration <= max) return { takes: [{ start: 0, end: duration, reencode: false }], mode: 'unico' };
 
-  const attempt = (cands, reencode) => {
-    const pts = [0, ...cands.filter((t) => t > 0 && t < duration), duration];
+  const kfs = [...keyframes].sort((a, b) => a - b);
+  const ends = [...sentenceEnds].sort((a, b) => a - b);
+  // o início do vídeo é sempre um quadro-chave
+  const isKf = (t) => t <= 0.002 || nearestDist(kfs, t) <= 0.002;
+
+  // Pequena folga depois do ponto final: o corte cai no silêncio, não colado na última sílaba.
+  const SENTENCE_GAP = 0.1;
+
+  const attempt = (cands, exact) => {
+    const pts = [...new Set([0, ...cands.filter((t) => t > 0 && t < duration).map((t) => +t.toFixed(3)), duration])].sort((a, b) => a - b);
     const n = pts.length;
+    const boundaryCost = (t) => {
+      if (exact) return 6 - 6 * Math.min(1, pauseScore(t, pauses));
+      let c = 6 - 6 * Math.min(1, pauseScore(t, pauses));
+      // fim de frase vale muito: o corte precisa vir depois da última palavra, não antes
+      const since = sinceSentenceEnd(ends, t);
+      if (since >= 0 && since <= 0.6) c -= 3;
+      if (!isKf(t)) c += 1.5; // corte fora de quadro-chave exige recodificar
+      return Math.max(0, c);
+    };
     const cost = new Float64Array(n).fill(Infinity);
     const prev = new Int32Array(n).fill(-1);
     cost[0] = 0;
+    const bc = new Float64Array(n);
+    for (let j = 1; j < n - 1; j++) bc[j] = boundaryCost(pts[j]);
     for (let j = 1; j < n; j++) {
-      const bc = j === n - 1 ? 0 : 6 - 6 * Math.min(1, pauseScore(pts[j], pauses));
+      const b = j === n - 1 ? 0 : bc[j];
       for (let i = j - 1; i >= 0; i--) {
         const len = pts[j] - pts[i];
         if (len > max) break;
         if (len < min || !isFinite(cost[i])) continue;
-        const c = cost[i] + ((len - target) / 25) ** 2 + bc;
+        const c = cost[i] + ((len - target) / 25) ** 2 + b;
         if (c < cost[j]) { cost[j] = c; prev[j] = i; }
       }
     }
@@ -75,15 +120,24 @@ export function planTakes(duration, { pauses = [], keyframes = [], min = MIN_TAK
     for (let k = n - 1; k >= 0; k = prev[k]) { idx.push(k); if (k === 0) break; }
     idx.reverse();
     const takes = [];
-    for (let k = 0; k + 1 < idx.length; k++) takes.push({ start: pts[idx[k]], end: pts[idx[k + 1]], reencode });
+    for (let k = 0; k + 1 < idx.length; k++) {
+      const start = pts[idx[k]];
+      takes.push({ start, end: pts[idx[k + 1]], reencode: exact ? true : !isKf(start) });
+    }
     return takes;
   };
 
-  const kf = attempt(keyframes, false);
-  if (kf) return { takes: kf, mode: 'quadros-chave' };
+  const modeOf = (takes) => {
+    const re = takes.filter((t) => t.reencode).length;
+    return re === 0 ? 'quadros-chave' : 'misto';
+  };
+
+  const primary = attempt([...kfs, ...ends.map((e) => e + SENTENCE_GAP)], false);
+  if (primary) return { takes: primary, mode: modeOf(primary) };
+
   const grid = [];
   for (let t = 0.25; t < duration; t += 0.25) grid.push(+t.toFixed(2));
-  const g = attempt(grid, true);
+  const g = attempt([...kfs, ...ends.map((e) => e + SENTENCE_GAP), ...grid], true);
   if (g) return { takes: g, mode: 'exato' };
   return { takes: [{ start: 0, end: duration, reencode: false }], mode: 'unico' };
 }

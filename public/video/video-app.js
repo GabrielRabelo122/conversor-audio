@@ -2,6 +2,9 @@ import { Engine, EngineError } from './engine.js';
 import { probeMedia, extractPcm, probeKeyframes, runSync, exportTake, convertVideo, CONVERT_FORMATS, fmtClock, canCopyFor } from './pipeline.js';
 import { planTakes, detectPauses } from './planner-cuts.js';
 import { makeZip } from './zip.js';
+import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify } from './transcript.js';
+import { transcribeAudio, SAMPLE_RATE } from './transcribe-core.js';
+import { createTranscriber } from './transcribe-client.js';
 
 const $ = (id) => document.getElementById(id);
 const engine = new Engine({ onStatus: (t) => setNote(t) });
@@ -42,7 +45,7 @@ function bindDrop(dropId, inputId, onFile) {
 
 function resetResults() {
   revokeAll();
-  S.sync = null; S.plan = null; S.results = [];
+  S.sync = null; S.plan = null; S.results = []; S.transcript = null;
   $('syncCard').hidden = true; $('planCard').hidden = true; $('previewVideo').hidden = true; $('previewVideo').removeAttribute('src');
   $('confirmSync').checked = false; $('nudge').value = '0'; $('zipAll').hidden = true; $('takesList').replaceChildren();
   setProgress('prog', null); $('progText').textContent = '';
@@ -109,10 +112,22 @@ $('analyze').onclick = async () => {
     }
     let keyframes = []; let pauses = [];
     if (doCut) {
-      say('Procurando os melhores pontos de corte…', 0.85);
+      say('Procurando os melhores pontos de corte…', 0.8);
       keyframes = await probeKeyframes(engine, S.video.file);
       if (vpcm) pauses = detectPauses(vpcm, 8000);
-      S.plan = planTakes(vinfo.duration, { pauses, keyframes, min, max });
+      let segs = null;
+      if ($('useSpeech').checked && vinfo.hasAudio) {
+        try {
+          segs = await transcribeSpeech(vinfo, S.sync, say);
+        } catch (err) {
+          if (S.cancelled) throw err;
+          say('Não consegui transcrever a fala. Vou cortar só pelas pausas e quadros-chave.', 0.9);
+          segs = null;
+        }
+      }
+      S.transcript = segs;
+      S.plan = planTakes(vinfo.duration, { pauses, keyframes, sentenceEnds: segs ? sentenceEnds(segs) : [], min, max });
+      if (segs) S.plan.takes.forEach((t) => Object.assign(t, describeTake(segmentsInRange(segs, t.start, t.end))));
     } else {
       S.plan = { takes: [{ start: 0, end: vinfo.duration, reencode: false }], mode: 'unico' };
     }
@@ -126,6 +141,40 @@ $('analyze').onclick = async () => {
     setBusy(false);
   }
 };
+
+// ------------------------------------------------------------------ transcrição
+/**
+ * Transcreve a fala e devolve os segmentos na linha do tempo do vídeo.
+ * Usa o áudio bom (melhor qualidade) no trecho que cobre o vídeo; sem ele, o áudio do próprio vídeo.
+ */
+async function transcribeSpeech(vinfo, sync, say) {
+  const useGood = !!(S.good && sync);
+  const src = useGood ? S.good.file : S.video.file;
+  const srcDur = useGood ? S.good.info.duration : vinfo.duration;
+  let ws = 0; let len = null;
+  if (useGood) {
+    ws = Math.max(0, sync.offsetSec);
+    const we = Math.min(srcDur, sync.offsetSec + sync.rate * vinfo.duration + 1);
+    len = Math.max(1, we - ws);
+  }
+  say('Extraindo o áudio para a transcrição…', 0.82);
+  const pcm = await extractPcm(engine, src, { duration: srcDur, start: ws, len, sr: SAMPLE_RATE, onProgress: (f) => say('Extraindo o áudio para a transcrição…', 0.82 + 0.02 * f) });
+  const tr = createTranscriber({
+    onProgress: (f, file) => say(`Baixando o reconhecimento de fala (só na primeira vez, cerca de 77 MB): ${Math.round(f * 100)}%`, 0.84),
+  });
+  try {
+    say('Carregando o reconhecimento de fala…', 0.84);
+    await tr.load();
+    const segs = await transcribeAudio(pcm, {
+      asrPiece: (a) => tr.run(a),
+      shouldStop: () => S.cancelled,
+      onProgress: (f) => say(`Transcrevendo a fala… ${Math.round(f * 100)}% (pode levar alguns minutos em vídeos longos)`, 0.86 + 0.1 * f),
+    });
+    return toVideoTimeline(segs, { offsetSec: useGood ? sync.offsetSec : 0, rate: useGood ? sync.rate : 1, windowStart: ws, duration: vinfo.duration });
+  } finally {
+    tr.close();
+  }
+}
 
 // ------------------------------------------------------------------ sincronia
 function effectiveSync() {
@@ -186,17 +235,19 @@ $('preview').onclick = async () => {
 function renderPlan() {
   const p = S.plan; $('planCard').hidden = !p;
   if (!p) return;
-  const modeText = { 'quadros-chave': 'Cortes em quadros-chave: rápidos e sem perda de qualidade.', exato: 'Este vídeo quase não tem quadros-chave; os cortes serão exatos, mas precisam recodificar a imagem (mais lento).', unico: 'O vídeo cabe em um único take.', nenhum: '' }[p.mode];
+  const modeText = { 'quadros-chave': 'Cortes em quadros-chave: rápidos e sem perda de qualidade.', misto: 'Alguns cortes caem fora dos quadros-chave e serão recodificados (mais lento, mas exatos).', exato: 'Este vídeo quase não tem quadros-chave; os cortes serão exatos, mas precisam recodificar a imagem (mais lento).', unico: 'O vídeo cabe em um único take.', nenhum: '' }[p.mode];
   const lossy = !canCopyFor(S.video.info);
   const note = lossy && p.takes.length > 1 ? ' Este formato de vídeo será recodificado nos cortes para manter a sincronia exata (mais lento).' : '';
-  $('planInfo').textContent = `${p.takes.length} ${p.takes.length === 1 ? 'take' : 'takes'}. ${modeText}${note}`;
+  const speech = S.transcript && p.takes.length > 1 ? ' Os cortes foram escolhidos no fim das frases, e cada take recebeu um título e um trecho da fala.' : '';
+  $('planInfo').textContent = `${p.takes.length} ${p.takes.length === 1 ? 'take' : 'takes'}. ${modeText}${note}${speech}`;
   const ol = $('takesList'); ol.replaceChildren();
   p.takes.forEach((t, i) => {
     const li = document.createElement('li'); li.dataset.i = i;
     const left = document.createElement('div');
-    const n = document.createElement('div'); n.className = 't-name'; n.textContent = `Take ${String(i + 1).padStart(2, '0')}`;
+    const n = document.createElement('div'); n.className = 't-name'; n.textContent = `Take ${String(i + 1).padStart(2, '0')}${t.title ? ' · ' + t.title : ''}`;
     const m = document.createElement('div'); m.className = 't-meta'; m.textContent = `${fmtClock(t.start, 1)} – ${fmtClock(t.end, 1)} · ${fmtClock(t.end - t.start, 1)}`;
     left.append(n, m);
+    if (t.excerpt) { const ex = document.createElement('div'); ex.className = 't-excerpt'; ex.textContent = t.excerpt; left.append(ex); }
     const right = document.createElement('div'); right.className = 't-right';
     const st = document.createElement('div'); st.className = 't-state'; st.textContent = 'Aguardando';
     const bar = document.createElement('div'); bar.className = 't-bar'; bar.append(document.createElement('span'));
@@ -224,7 +275,8 @@ $('generate').onclick = async () => {
         const bytes = await exportTake(engine, S.video.file, S.good && inCover ? S.good.file : null, t, sync, {
           onProgress: (f) => { bar.style.width = Math.round(f * 100) + '%'; }, canCopyVideo: canCopyFor(S.video.info),
         });
-        const name = `${base} - ${S.plan.takes.length > 1 ? 'take ' + String(i + 1).padStart(pad, '0') : 'sincronizado'}.mp4`;
+        const slug = slugify(t.title || '');
+        const name = `${base} - ${S.plan.takes.length > 1 ? 'take ' + String(i + 1).padStart(pad, '0') : 'sincronizado'}${slug ? ' - ' + slug : ''}.mp4`;
         S.results.push({ name, bytes });
         bar.style.width = '100%';
         st.textContent = `Pronto · ${sizeText(bytes.length)}${S.sync && !inCover ? ' · fora do áudio bom (som da câmera)' : ''}`;

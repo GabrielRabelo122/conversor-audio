@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify, firstSentences } from '../public/video/transcript.js';
+
+test('fim de frase: pontuação ou pausa de 0,5 s, nunca no meio da frase', () => {
+  const segs = [
+    { start: 0, end: 2, text: 'Olá, tudo bem.' },
+    { start: 2.1, end: 4, text: 'estou testando' },
+    { start: 4.9, end: 6, text: 'o corte' },
+  ];
+  assert.deepEqual(sentenceEnds(segs), [2, 4]);
+});
+
+test('segmentsInRange pega tudo que se sobrepõe ao intervalo', () => {
+  const segs = [{ start: 0, end: 3, text: 'a' }, { start: 3, end: 8, text: 'b' }, { start: 8, end: 9, text: 'c' }];
+  assert.deepEqual(segmentsInRange(segs, 2.5, 8).map((s) => s.text), ['a', 'b']);
+});
+
+test('áudio bom mapeado para a linha do tempo do vídeo (good = offset + rate * video)', () => {
+  // vídeo começa 10 s dentro do áudio bom, sem deriva
+  const v = toVideoTimeline([{ start: 0, end: 5, text: 'x' }, { start: 20, end: 25, text: 'y' }], { offsetSec: 10, rate: 1, windowStart: 10, duration: 30 });
+  assert.deepEqual(v.map((s) => [s.start, s.end]), [[0, 5], [20, 25]]);
+  // com deriva: rate 1.0001, a janela começa em 10 s
+  const d = toVideoTimeline([{ start: 1000, end: 1001, text: 'z' }], { offsetSec: 10, rate: 1.0001, windowStart: 10, duration: 2000 });
+  assert.ok(Math.abs(d[0].start - (1000 + 10 - 10) / 1.0001) < 1e-9);
+});
+
+test('título com palavras-chave, sem stopwords; trecho com o começo da fala', () => {
+  const segs = [
+    { start: 0, end: 3, text: 'A casa da prefeitura.' },
+    { start: 3, end: 6, text: 'A prefeitura abriu a casa nova do bairro.' },
+  ];
+  const d = describeTake(segs);
+  assert.match(d.title, /Prefeitura/);
+  assert.match(d.title, /Casa/);
+  assert.doesNotMatch(d.title, /\bDa\b|\bA\b/);
+  assert.equal(d.excerpt, 'A casa da prefeitura. A prefeitura abriu a casa nova do bairro.');
+});
+
+test('take sem fala tem título padrão', () => {
+  assert.equal(describeTake([]).title, 'Trecho sem fala');
+  assert.equal(describeTake([{ start: 0, end: 1, text: '  ' }]).title, 'Trecho sem fala');
+});
+
+test('trecho longo é cortado em palavra e recebe reticências', () => {
+  const long = 'Palavra '.repeat(60).trim();
+  const f = firstSentences(long, 160);
+  assert.ok(f.length <= 161, String(f.length));
+  assert.ok(f.endsWith('…'));
+});
+
+test('nome de arquivo: sem acento, minúsculo, hífens', () => {
+  assert.equal(slugify('Casa · Prefeitura · Abriu'), 'casa-prefeitura-abriu');
+  assert.equal(slugify('Ação, Êxito!'), 'acao-exito');
+  assert.equal(slugify(''), '');
+  assert.ok(slugify('x'.repeat(200)).length <= 40);
+});

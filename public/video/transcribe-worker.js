@@ -1,0 +1,59 @@
+// Worker do Whisper (transformers.js + ONNX Runtime Web), tudo local no navegador.
+// O modelo é baixado do Hugging Face na primeira vez e fica no cache do navegador.
+import { pipeline, env } from '../vendor/transformers/transformers.bundle.js';
+
+const MODEL = 'onnx-community/whisper-base';
+const post = (m, transfer) => self.postMessage(m, transfer || []);
+
+env.allowLocalModels = false;
+env.useBrowserCache = true;
+env.backends.onnx.wasm.wasmPaths = new URL('../vendor/transformers/', import.meta.url).href;
+env.backends.onnx.wasm.numThreads = 1; // sem isolamento entre origens o ORT roda em uma thread
+
+let asr = null;
+let loading = null;
+
+function load() {
+  if (asr) return Promise.resolve(asr);
+  if (!loading) {
+    loading = pipeline('automatic-speech-recognition', MODEL, {
+      dtype: 'q8',
+      device: 'wasm',
+      progress_callback: (p) => {
+        if (p.status === 'progress' && typeof p.progress === 'number') {
+          post({ type: 'progress', file: p.file, f: p.progress / 100 });
+        }
+      },
+    }).then((m) => { asr = m; return m; });
+  }
+  return loading;
+}
+
+self.onmessage = async (ev) => {
+  const d = ev.data;
+  try {
+    if (d.type === 'load') {
+      await load();
+      post({ type: 'ready' });
+    } else if (d.type === 'run') {
+      const m = await load();
+      const out = await m(d.audio, {
+        language: 'portuguese',
+        task: 'transcribe',
+        return_timestamps: true,
+        chunk_length_s: 30,
+        stride_length_s: 5,
+      });
+      const segments = (out.chunks || [])
+        .map((c) => {
+          const start = Number(c.timestamp?.[0]) || 0;
+          const end = Number(c.timestamp?.[1]) || start;
+          return { start, end, text: String(c.text || '').trim() };
+        })
+        .filter((s) => s.text);
+      post({ type: 'segments', id: d.id, segments });
+    }
+  } catch (e) {
+    post({ type: 'error', id: d.id, message: String(e?.message || e) });
+  }
+};

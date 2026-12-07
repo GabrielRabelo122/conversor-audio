@@ -61,7 +61,8 @@
           <label class="check"><input type="checkbox" id="doCut" checked> Cortar em takes</label>
           <label class="field"><span>de</span><input id="minTake" type="number" min="10" max="300" value="40" inputmode="numeric" aria-label="Duração mínima do take em segundos"><span>a</span><input id="maxTake" type="number" min="20" max="600" value="90" inputmode="numeric" aria-label="Duração máxima do take em segundos"><span>segundos</span></label>
         </div>
-        <p class="hint">Os cortes procuram pausas na fala e quadros-chave, para sair rápido e sem perder qualidade.</p>
+        <label class="check"><input type="checkbox" id="useSpeech" checked> Usar a fala: cortar no fim das frases e dar título a cada take</label>
+        <p class="hint">A fala é transcrita no seu navegador, de graça (Whisper). Na primeira vez, o reconhecimento é baixado (cerca de 77 MB) e fica guardado. Vídeos longos levam mais tempo. Sem a fala, os cortes usam só pausas e quadros-chave.</p>
         <div class="btns">
           <button type="button" class="primary" id="analyze" disabled>Analisar</button>
           <button type="button" class="ghost" id="cancel" hidden>Cancelar</button>

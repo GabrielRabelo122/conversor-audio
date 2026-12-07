@@ -88,3 +88,7 @@ Tudo roda no navegador, com FFmpeg em WebAssembly (nada é enviado ao servidor):
 - **Converter formato**: MP4, WebM, MOV, MKV.
 
 Código em `public/video/` (`sync-core.js`, `planner-cuts.js`, `pipeline.js`, `engine.js`). O motor fica em `public/vendor/` (licença GPL, ver `NOTICE.md`). Testes: `npm test`.
+
+### Transcrição e títulos dos takes
+
+Na aba Vídeo, a fala é transcrita no próprio navegador com o Whisper (modelo `whisper-base`, gratuito, sem chave de API). Com isso, os cortes caem no fim das frases e cada take recebe um título (palavras-chave da fala) e um trecho do começo da fala. Na primeira vez o modelo (cerca de 77 MB) é baixado e fica em cache. Transcrever leva cerca de metade da duração do áudio no navegador. O título é por palavras-chave, não um resumo gerado por IA.
