@@ -2,8 +2,8 @@
 // Os arquivos do usuário são montados com WORKERFS (leitura sob demanda, sem copiar tudo para a memória).
 import { FFmpeg } from '../vendor/ffmpeg/index.js';
 
-const CORE_URL = new URL('../vendor/ffmpeg-core/ffmpeg-core.js', import.meta.url).href;
-const WASM_URL = new URL('../vendor/ffmpeg-core/ffmpeg-core.wasm', import.meta.url).href;
+const CORE_URL = new URL('../vendor/ffmpeg-core-mt/ffmpeg-core.js', import.meta.url).href;
+const WASM_URL = new URL('../vendor/ffmpeg-core-mt/ffmpeg-core.wasm', import.meta.url).href;
 
 export class EngineError extends Error {
   constructor(message, { code = 'engine', log = '' } = {}) {

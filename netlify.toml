@@ -8,10 +8,13 @@
   [headers.values]
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "no-referrer"
+    # Isolamento de origem: liga SharedArrayBuffer, que o FFmpeg com várias threads usa para ser mais rápido.
+    Cross-Origin-Opener-Policy = "same-origin"
+    Cross-Origin-Embedder-Policy = "require-corp"
     # 'wasm-unsafe-eval' é necessário para o FFmpeg (WebAssembly) das ferramentas de vídeo, que rodam no navegador.
     Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; media-src 'self' blob: https:; img-src 'self' data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'none'"
 
-# Motor de vídeo (32 MB): nunca muda sem trocar de versão, então o navegador pode guardar por um ano.
+# Motor de vídeo (32 MB, com várias threads): nunca muda sem trocar de versão, então o navegador pode guardar por um ano.
 [[headers]]
   for = "/vendor/*"
   [headers.values]

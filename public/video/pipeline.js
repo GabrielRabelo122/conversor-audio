@@ -185,6 +185,9 @@ export function buildConvertArgs({ input, out, format, quality = 'media', height
   if (height) vf.push(`scale=-2:'min(${height},ih)'`);
   if (vf.length) args.push('-vf', vf.join(','));
   args.push('-c:v', ...f.v.map((x) => (x === 'veryfast' ? preset : x)), '-crf', String(f.crf && format === 'webm' ? crf + 6 : crf));
+  // Motor com várias threads: o lookahead paralelo do x264 derruba o WebAssembly neste preset.
+  // Com uma thread só no lookahead, o resultado é igual e a conversão continua rápida.
+  if (f.v[0] === 'libx264' && preset === 'veryfast') args.push('-x264-params', 'lookahead-threads=1:sliced-threads=0');
   args.push('-c:a', ...f.a, ...f.extra, '-y', out);
   return args;
 }
