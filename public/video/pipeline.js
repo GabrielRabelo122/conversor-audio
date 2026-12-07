@@ -2,6 +2,16 @@
 import { parseProgressTime } from './engine.js';
 
 const SR = 8000;
+const COPY_CODECS = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg4']);
+
+/**
+ * Pode copiar o vídeo sem recodificar? Só em MP4/MOV: nesses o corte no keyframe é exato.
+ * Em MKV/WebM o -ss com -c copy pode começar até 2 s antes (o índice de busca é esparso),
+ * e o áudio ficaria dessincronizado. Nesses casos recodificamos o vídeo.
+ */
+export function canCopyFor(info) {
+  return COPY_CODECS.has(info?.vcodec) && /mov|mp4/.test(info?.container || '');
+}
 
 export function fmtClock(sec, decimals = 0) {
   if (!isFinite(sec)) return '–';

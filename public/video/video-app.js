@@ -1,12 +1,11 @@
 import { Engine, EngineError } from './engine.js';
-import { probeMedia, extractPcm, probeKeyframes, runSync, exportTake, convertVideo, CONVERT_FORMATS, fmtClock } from './pipeline.js';
+import { probeMedia, extractPcm, probeKeyframes, runSync, exportTake, convertVideo, CONVERT_FORMATS, fmtClock, canCopyFor } from './pipeline.js';
 import { planTakes, detectPauses } from './planner-cuts.js';
 import { makeZip } from './zip.js';
 
 const $ = (id) => document.getElementById(id);
 const engine = new Engine({ onStatus: (t) => setNote(t) });
 
-const COPYABLE = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg4']);
 const S = { video: null, good: null, sync: null, plan: null, busy: false, cancelled: false, results: [], urls: [] };
 
 function setNote(t) { const n = $('engineNote'); n.hidden = !t; n.textContent = t || ''; }
@@ -172,7 +171,7 @@ $('preview').onclick = async () => {
     const start = kf != null && kf + 12 <= dur ? kf : mid;
     const take = { start, end: Math.min(dur, start + 12), reencode: !(kf != null && kf + 12 <= dur) };
     const bytes = await exportTake(engine, S.video.file, S.good.file, take, effectiveSync(), {
-      onProgress: (f) => setProgress('prog', f), canCopyVideo: COPYABLE.has(S.video.info.vcodec),
+      onProgress: (f) => setProgress('prog', f), canCopyVideo: canCopyFor(S.video.info),
     });
     const v = $('previewVideo');
     if (v.src) URL.revokeObjectURL(v.src);
@@ -188,8 +187,9 @@ function renderPlan() {
   const p = S.plan; $('planCard').hidden = !p;
   if (!p) return;
   const modeText = { 'quadros-chave': 'Cortes em quadros-chave: rápidos e sem perda de qualidade.', exato: 'Este vídeo quase não tem quadros-chave; os cortes serão exatos, mas precisam recodificar a imagem (mais lento).', unico: 'O vídeo cabe em um único take.', nenhum: '' }[p.mode];
-  const lossy = !COPYABLE.has(S.video.info.vcodec);
-  $('planInfo').textContent = `${p.takes.length} ${p.takes.length === 1 ? 'take' : 'takes'}. ${modeText}${lossy ? ' O formato de imagem deste vídeo será recodificado para MP4.' : ''}`;
+  const lossy = !canCopyFor(S.video.info);
+  const note = lossy && p.takes.length > 1 ? ' Este formato de vídeo será recodificado nos cortes para manter a sincronia exata (mais lento).' : '';
+  $('planInfo').textContent = `${p.takes.length} ${p.takes.length === 1 ? 'take' : 'takes'}. ${modeText}${note}`;
   const ol = $('takesList'); ol.replaceChildren();
   p.takes.forEach((t, i) => {
     const li = document.createElement('li'); li.dataset.i = i;
@@ -222,7 +222,7 @@ $('generate').onclick = async () => {
       const inCover = !S.sync || (t.end > S.sync.coverStart && t.start < S.sync.coverEnd);
       try {
         const bytes = await exportTake(engine, S.video.file, S.good && inCover ? S.good.file : null, t, sync, {
-          onProgress: (f) => { bar.style.width = Math.round(f * 100) + '%'; }, canCopyVideo: COPYABLE.has(S.video.info.vcodec),
+          onProgress: (f) => { bar.style.width = Math.round(f * 100) + '%'; }, canCopyVideo: canCopyFor(S.video.info),
         });
         const name = `${base} - ${S.plan.takes.length > 1 ? 'take ' + String(i + 1).padStart(pad, '0') : 'sincronizado'}.mp4`;
         S.results.push({ name, bytes });
