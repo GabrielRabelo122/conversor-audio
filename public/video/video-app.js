@@ -73,6 +73,22 @@ function setBusy(b) {
 
 $('cancel').onclick = () => { S.cancelled = true; engine.cancel(); };
 
+const cutMode = () => document.querySelector('input[name="cutMode"]:checked').value;
+function updateCutUI() {
+  const m = cutMode();
+  $('tempoBox').hidden = m !== 'tempo';
+  $('limitsBox').hidden = !(m === 'falas' || m === 'pausas');
+}
+document.querySelectorAll('input[name="cutMode"]').forEach((r) => r.addEventListener('change', updateCutUI));
+updateCutUI();
+
+function tempoLimits() {
+  let n = Number($('tempoSec').value) || 60;
+  n = Math.max(20, Math.min(600, n));
+  $('tempoSec').value = n;
+  return { min: Math.max(10, n - 5), max: n + 5, target: n };
+}
+
 function readTakeLimits() {
   let min = Number($('minTake').value) || 40; let max = Number($('maxTake').value) || 90;
   min = Math.max(10, Math.min(300, min)); max = Math.max(min + 10, Math.min(600, max));
@@ -84,9 +100,10 @@ $('analyze').onclick = async () => {
   showAlert(''); resetResults(); S.cancelled = false; setBusy(true);
   const say = (t, f) => { $('progText').textContent = t; if (f != null) setProgress('prog', f); };
   try {
-    const doCut = $('doCut').checked;
-    if (!doCut && !S.good) throw new Error('Nada para fazer: ative "Cortar em takes" ou escolha um áudio bom para sincronizar.');
-    const { min, max } = readTakeLimits();
+    const mode = cutMode();
+    const doCut = mode !== 'nenhum';
+    if (!doCut && !S.good) throw new Error('Nada para fazer: escolha um jeito de cortar ou um áudio bom para sincronizar.');
+    const { min, max, target } = mode === 'tempo' ? tempoLimits() : readTakeLimits();
     say('Lendo o vídeo…', 0.02);
     const vinfo = await probeMedia(engine, S.video.file);
     if (!vinfo.hasVideo) throw new Error('Esse arquivo não tem imagem. Escolha um vídeo.');
@@ -116,7 +133,7 @@ $('analyze').onclick = async () => {
       keyframes = await probeKeyframes(engine, S.video.file);
       if (vpcm) pauses = detectPauses(vpcm, 8000);
       let segs = null;
-      if ($('useSpeech').checked && vinfo.hasAudio) {
+      if (mode === 'falas' && vinfo.hasAudio) {
         try {
           segs = await transcribeSpeech(vinfo, S.sync, say);
         } catch (err) {
@@ -126,7 +143,7 @@ $('analyze').onclick = async () => {
         }
       }
       S.transcript = segs;
-      S.plan = planTakes(vinfo.duration, { pauses, keyframes, sentenceEnds: segs ? sentenceEnds(segs) : [], min, max });
+      S.plan = planTakes(vinfo.duration, { pauses, keyframes, sentenceEnds: segs ? sentenceEnds(segs) : [], min, max, target });
       if (segs) S.plan.takes.forEach((t) => Object.assign(t, describeTake(segmentsInRange(segs, t.start, t.end))));
     } else {
       S.plan = { takes: [{ start: 0, end: vinfo.duration, reencode: false }], mode: 'unico' };
@@ -241,13 +258,29 @@ function renderPlan() {
   const speech = S.transcript && p.takes.length > 1 ? ' Os cortes foram escolhidos no fim das frases, e cada take recebeu um título e um trecho da fala.' : '';
   $('planInfo').textContent = `${p.takes.length} ${p.takes.length === 1 ? 'take' : 'takes'}. ${modeText}${note}${speech}`;
   const ol = $('takesList'); ol.replaceChildren();
+  const total = S.video.info.duration;
   p.takes.forEach((t, i) => {
     const li = document.createElement('li'); li.dataset.i = i;
-    const left = document.createElement('div');
-    const n = document.createElement('div'); n.className = 't-name'; n.textContent = `Take ${String(i + 1).padStart(2, '0')}${t.title ? ' · ' + t.title : ''}`;
-    const m = document.createElement('div'); m.className = 't-meta'; m.textContent = `${fmtClock(t.start, 1)} – ${fmtClock(t.end, 1)} · ${fmtClock(t.end - t.start, 1)}`;
-    left.append(n, m);
-    if (t.excerpt) { const ex = document.createElement('div'); ex.className = 't-excerpt'; ex.textContent = t.excerpt; left.append(ex); }
+    const head = document.createElement('div'); head.className = 't-head';
+    const n = document.createElement('div'); n.className = 't-name';
+    n.textContent = `Take ${String(i + 1).padStart(2, '0')}${t.title ? ' · ' + t.title : ''}`;
+    head.append(n);
+    if (S.transcript) {
+      const tag = document.createElement('span');
+      tag.className = 't-tag ' + (t.speech ? 'fala' : 'semfala');
+      tag.textContent = t.speech ? 'com fala' : 'sem fala · música ou ruído';
+      head.append(tag);
+    }
+    const m = document.createElement('div'); m.className = 't-meta';
+    m.textContent = `${fmtClock(t.start, 1)} – ${fmtClock(t.end, 1)} · ${fmtClock(t.end - t.start, 1)}`;
+    const ex = document.createElement('div'); ex.className = 't-excerpt';
+    ex.textContent = t.excerpt || (S.transcript ? 'Nenhuma fala neste trecho.' : '');
+    const tl = document.createElement('div'); tl.className = 't-timeline';
+    const seg = document.createElement('span');
+    seg.style.left = (100 * t.start / total).toFixed(2) + '%';
+    seg.style.width = (100 * (t.end - t.start) / total).toFixed(2) + '%';
+    tl.append(seg);
+    const left = document.createElement('div'); left.append(head, m, ex, tl);
     const right = document.createElement('div'); right.className = 't-right';
     const st = document.createElement('div'); st.className = 't-state'; st.textContent = 'Aguardando';
     const bar = document.createElement('div'); bar.className = 't-bar'; bar.append(document.createElement('span'));

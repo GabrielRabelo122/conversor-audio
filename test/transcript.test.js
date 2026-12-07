@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify, firstSentences } from '../public/video/transcript.js';
+import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify, firstSentences, cleanSpeech } from '../public/video/transcript.js';
 
 test('fim de frase: pontuação ou pausa de 0,5 s, nunca no meio da frase', () => {
   const segs = [
@@ -38,8 +38,8 @@ test('título com palavras-chave, sem stopwords; trecho com o começo da fala', 
 });
 
 test('take sem fala tem título padrão', () => {
-  assert.equal(describeTake([]).title, 'Trecho sem fala');
-  assert.equal(describeTake([{ start: 0, end: 1, text: '  ' }]).title, 'Trecho sem fala');
+  assert.equal(describeTake([]).title, 'Sem fala');
+  assert.equal(describeTake([{ start: 0, end: 1, text: '  ' }]).title, 'Sem fala');
 });
 
 test('trecho longo é cortado em palavra e recebe reticências', () => {
@@ -54,4 +54,21 @@ test('nome de arquivo: sem acento, minúsculo, hífens', () => {
   assert.equal(slugify('Ação, Êxito!'), 'acao-exito');
   assert.equal(slugify(''), '');
   assert.ok(slugify('x'.repeat(200)).length <= 40);
+});
+
+test('marcações do Whisper ([Música], ♪) não viram fala nem título', () => {
+  assert.equal(cleanSpeech('[Música]'), '');
+  assert.equal(cleanSpeech('♪ ♫'), '');
+  assert.equal(cleanSpeech('(risos) Oi, tudo bem?'), 'Oi, tudo bem?');
+  const d = describeTake([{ start: 0, end: 5, text: '[Música]' }, { start: 5, end: 9, text: '[Música] [Música]' }]);
+  assert.equal(d.title, 'Sem fala');
+  assert.equal(d.speech, false);
+  assert.equal(d.excerpt, '');
+  const v = toVideoTimeline([{ start: 0, end: 5, text: '[Música]' }, { start: 5, end: 8, text: 'Olá.' }], { duration: 20 });
+  assert.equal(v.length, 1);
+  assert.equal(v[0].text, 'Olá.');
+});
+
+test('fim de frase ignora marcação', () => {
+  assert.deepEqual(sentenceEnds([{ start: 0, end: 3, text: 'Oi.' }, { start: 3, end: 6, text: '[Música]' }]), [3]);
 });

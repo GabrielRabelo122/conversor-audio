@@ -21,7 +21,7 @@ const SENT_END = /[.!?…]["”’')\]]*$/;
 export function sentenceEnds(segments, { gap = 0.5 } = {}) {
   const out = [];
   segments.forEach((s, i) => {
-    const text = s.text.trim();
+    const text = cleanSpeech(s.text);
     const next = segments[i + 1];
     if (SENT_END.test(text) || (next && next.start - s.end >= gap)) out.push(s.end);
   });
@@ -33,6 +33,14 @@ export function segmentsInRange(segments, start, end) {
   return segments.filter((s) => s.end > start && s.start < end);
 }
 
+// Marcações que o Whisper escreve no lugar de fala: [Música], (risos), ♪ ♫.
+const TAGS = /\[[^\]]*\]|\([^)]*\)|[♪♫♬]+/g;
+
+/** Tira as marcações e espaços sobrando. Devolve '' se não sobrou fala. */
+export function cleanSpeech(text) {
+  return (text || '').replace(TAGS, ' ').replace(/\s+/g, ' ').trim();
+}
+
 /**
  * Converte segmentos medidos no áudio bom para a linha do tempo do vídeo.
  * good(t) = offsetSec + rate * video(t)  =>  video(t) = (good - offsetSec) / rate.
@@ -41,10 +49,12 @@ export function segmentsInRange(segments, start, end) {
 export function toVideoTimeline(segments, { offsetSec = 0, rate = 1, windowStart = 0, duration = Infinity } = {}) {
   const out = [];
   for (const s of segments) {
+    const text = cleanSpeech(s.text);
+    if (!text) continue; // só marcação (música, ruído): não é fala
     const a = (windowStart + s.start - offsetSec) / rate;
     const b = (windowStart + s.end - offsetSec) / rate;
     if (b <= 0 || a >= duration) continue;
-    out.push({ start: Math.max(0, a), end: Math.min(duration, b), text: s.text });
+    out.push({ start: Math.max(0, a), end: Math.min(duration, b), text });
   }
   return out;
 }
@@ -75,8 +85,8 @@ export function firstSentences(text, max = 160) {
  * title: as 3 palavras mais frequentes (sem stopwords). excerpt: o começo da fala.
  */
 export function describeTake(segments) {
-  const text = segments.map((s) => s.text.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-  if (!text) return { title: 'Trecho sem fala', excerpt: '' };
+  const text = segments.map((s) => cleanSpeech(s.text)).filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  if (!text) return { title: 'Sem fala', excerpt: '', speech: false };
   const freq = new Map();
   for (const w of text.toLowerCase().match(/\p{L}[\p{L}’'-]*/gu) || []) {
     if (w.length < 4 || STOP.has(w)) continue;
@@ -84,7 +94,7 @@ export function describeTake(segments) {
   }
   const top = [...freq].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'pt-BR')).slice(0, 3).map(([w]) => capitalize(w));
   const title = top.length ? top.join(' · ') : firstSentences(text, 40).replace(/[.!?…]+$/, '');
-  return { title, excerpt: firstSentences(text, 160) };
+  return { title, excerpt: firstSentences(text, 160), speech: true };
 }
 
 /** Nome de arquivo seguro a partir de um título: sem acento, minúsculo, hífens. */

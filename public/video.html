@@ -35,6 +35,13 @@
     <p class="engine-note" id="engineNote" role="status" hidden></p>
 
     <section id="paneCut" role="tabpanel" aria-labelledby="tabCut" class="vpane">
+      <ol class="steps" aria-label="Passos">
+        <li class="done"><span>1</span>Vídeo</li>
+        <li><span>2</span>Áudio bom <em>(opcional)</em></li>
+        <li><span>3</span>Como cortar</li>
+        <li><span>4</span>Gerar</li>
+      </ol>
+
       <div class="vgrid">
         <div class="vcard">
           <h2>1. Vídeo</h2>
@@ -51,18 +58,25 @@
             <strong class="drop-title" id="goodName">Escolha o áudio da mesa</strong>
             <span class="drop-sub" id="goodMeta">Gravação longa que contém o trecho do vídeo. <span class="link-like">escolher</span></span>
           </label>
-          <p class="hint">Eu encontro onde o vídeo está dentro desse áudio, alinho e troco o som da câmera pelo som bom.</p>
+          <p class="hint">Eu acho onde o vídeo está dentro desse áudio, alinho e troco o som da câmera pelo som bom.</p>
         </div>
       </div>
 
       <div class="vcard">
-        <h2>3. Cortes</h2>
-        <div class="row-opts">
-          <label class="check"><input type="checkbox" id="doCut" checked> Cortar em takes</label>
-          <label class="field"><span>de</span><input id="minTake" type="number" min="10" max="300" value="40" inputmode="numeric" aria-label="Duração mínima do take em segundos"><span>a</span><input id="maxTake" type="number" min="20" max="600" value="90" inputmode="numeric" aria-label="Duração máxima do take em segundos"><span>segundos</span></label>
+        <h2>3. Como cortar</h2>
+        <div class="modes" role="radiogroup" aria-label="Como cortar">
+          <label class="mode"><input type="radio" name="cutMode" value="falas" checked><span class="mode-title">Pelas falas</span><span class="mode-desc">Cada take termina no fim de uma frase. Ideal para palestras e entrevistas. A fala é transcrita no seu navegador.</span></label>
+          <label class="mode"><input type="radio" name="cutMode" value="tempo"><span class="mode-title">Tempo fixo</span><span class="mode-desc">Takes de tamanho parecido. Mais rápido, mas pode cortar uma frase no meio.</span></label>
+          <label class="mode"><input type="radio" name="cutMode" value="pausas"><span class="mode-title">Pelas pausas</span><span class="mode-desc">Corta nos silêncios. Bom para vídeos com muita música ou ruído. Sem transcrição.</span></label>
+          <label class="mode"><input type="radio" name="cutMode" value="nenhum"><span class="mode-title">Só sincronizar</span><span class="mode-desc">Não corta. Só troca o som do vídeo pelo áudio bom.</span></label>
         </div>
-        <label class="check"><input type="checkbox" id="useSpeech" checked> Usar a fala: cortar no fim das frases e dar título a cada take</label>
-        <p class="hint">A fala é transcrita no seu navegador, de graça (Whisper). Na primeira vez, o reconhecimento é baixado (cerca de 77 MB) e fica guardado. Vídeos longos levam mais tempo. Sem a fala, os cortes usam só pausas e quadros-chave.</p>
+        <div id="tempoBox" class="sub" hidden>
+          <label class="field"><span>Tamanho de cada take</span><input id="tempoSec" type="number" min="20" max="600" value="60" inputmode="numeric" aria-label="Tamanho de cada take em segundos"><span>segundos</span></label>
+        </div>
+        <details id="limitsBox" class="sub">
+          <summary>Ajustes de duração</summary>
+          <label class="field"><span>de</span><input id="minTake" type="number" min="10" max="300" value="40" inputmode="numeric" aria-label="Duração mínima do take em segundos"><span>a</span><input id="maxTake" type="number" min="20" max="600" value="90" inputmode="numeric" aria-label="Duração máxima do take em segundos"><span>segundos</span></label>
+        </details>
         <div class="btns">
           <button type="button" class="primary" id="analyze" disabled>Analisar</button>
           <button type="button" class="ghost" id="cancel" hidden>Cancelar</button>
@@ -85,7 +99,7 @@
       </div>
 
       <div class="vcard" id="planCard" hidden>
-        <h2>Takes planejados</h2>
+        <h2>4. Takes planejados</h2>
         <p class="hint" id="planInfo"></p>
         <ol class="takes" id="takesList"></ol>
         <div class="btns">

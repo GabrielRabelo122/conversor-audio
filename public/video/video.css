@@ -46,3 +46,35 @@
 
 /* trecho da fala de cada take */
 .t-excerpt { font-size: .85em; opacity: .8; margin-top: 2px; line-height: 1.35; }
+
+/* passos */
+.steps { list-style: none; margin: 0; padding: 0; display: flex; gap: 8px; flex-wrap: wrap; font-size: 14px; color: var(--muted); }
+.steps li { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); }
+.steps li span { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 12px; font-weight: 640; background: var(--line); color: var(--ink-2); }
+.steps li.done span, .steps li[aria-current="step"] span { background: var(--accent); color: var(--accent-ink); }
+.steps li.done { color: var(--ink-2); }
+.steps em { font-style: normal; opacity: .7; }
+
+/* modos de corte */
+.modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.mode { display: flex; flex-direction: column; gap: 6px; padding: 14px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface-2); cursor: pointer; }
+.mode input { position: absolute; opacity: 0; pointer-events: none; }
+.mode:has(input:checked) { border: 2px solid var(--accent); padding: 13px; background: var(--accent-soft); }
+.mode:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mode-title { font-weight: 640; font-size: 15px; }
+.mode-desc { font-size: 13px; color: var(--muted); line-height: 1.45; }
+.sub { margin-top: 14px; font-size: 14px; }
+.sub summary { cursor: pointer; color: var(--ink-2); font-weight: 560; }
+.sub .field { display: inline-flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.sub .field input { font: inherit; padding: 6px 8px; border: 0; border-radius: 8px; background: var(--surface-2); color: var(--ink); width: 72px; }
+
+/* cartões de take */
+.takes li { grid-template-columns: 1fr auto; }
+.t-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.t-tag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.t-tag.fala { background: var(--accent-soft); color: var(--ok); }
+.t-tag.semfala { background: var(--warn-soft); color: var(--warn); }
+.t-timeline { position: relative; height: 6px; margin-top: 8px; border-radius: 6px; background: var(--line); }
+.t-timeline span { position: absolute; top: 0; bottom: 0; border-radius: 6px; background: var(--accent); }
+.takes .t-right { display: flex; align-items: center; }
+.takes a.dl { padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); }
