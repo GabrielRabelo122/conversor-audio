@@ -175,14 +175,16 @@ export const CONVERT_FORMATS = {
   mkv: { label: 'MKV (H.264)', ext: 'mkv', v: ['libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'], a: ['aac', '-b:a', '160k'], extra: [], crf: true },
 };
 
-export function buildConvertArgs({ input, out, format, quality = 'media', height = 0 }) {
+// 'rapida' usa a predefinição mais veloz do x264: cerca de 2,5x mais rápido, mas o arquivo fica bem maior.
+export function buildConvertArgs({ input, out, format, quality = 'media', height = 0, speed = 'equilibrada' }) {
   const f = CONVERT_FORMATS[format];
   const crf = { alta: 20, media: 24, baixa: 29 }[quality] ?? 24;
+  const preset = speed === 'equilibrada' ? 'veryfast' : 'ultrafast';
   const args = ['-v', 'error', '-stats', '-i', input, '-map', '0:v:0?', '-map', '0:a:0?'];
   const vf = [];
   if (height) vf.push(`scale=-2:'min(${height},ih)'`);
   if (vf.length) args.push('-vf', vf.join(','));
-  args.push('-c:v', ...f.v, '-crf', String(f.crf && format === 'webm' ? crf + 6 : crf));
+  args.push('-c:v', ...f.v.map((x) => (x === 'veryfast' ? preset : x)), '-crf', String(f.crf && format === 'webm' ? crf + 6 : crf));
   args.push('-c:a', ...f.a, ...f.extra, '-y', out);
   return args;
 }

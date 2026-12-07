@@ -336,7 +336,7 @@ $('zipAll').onclick = () => {
 };
 
 // ------------------------------------------------------------------ conversor
-const conv = { file: null, info: null, format: 'mp4', quality: 'media', height: 0 };
+const conv = { file: null, info: null, format: 'mp4', quality: 'media', height: 0, speed: 'equilibrada' };
 function chips(id, items, key, onPick) {
   const box = $(id);
   items.forEach(([val, label]) => {
@@ -347,6 +347,7 @@ function chips(id, items, key, onPick) {
 }
 chips('convFormats', Object.entries(CONVERT_FORMATS).map(([k, v]) => [k, v.label]), 'format');
 chips('convQuality', [['alta', 'Alta'], ['media', 'Equilibrada'], ['baixa', 'Menor arquivo']], 'quality');
+chips('convSpeed', [['equilibrada', 'Equilibrada (menor arquivo)'], ['rapida', 'Rápida (arquivo maior)']], 'speed');
 chips('convHeight', [[0, 'Original'], [1080, '1080p'], [720, '720p'], [480, '480p']], 'height');
 
 bindDrop('dropConv', 'convInput', (f) => {
@@ -363,7 +364,7 @@ $('convert').onclick = async () => {
     const info = await probeMedia(engine, conv.file);
     if (!info.hasVideo) throw new Error('Esse arquivo não tem imagem. Para áudio, use a aba Áudio.');
     $('convText').textContent = 'Convertendo… (vídeos longos levam um tempo; mantenha esta aba aberta)';
-    const bytes = await convertVideo(engine, conv.file, { format: conv.format, quality: conv.quality, height: conv.height }, {
+    const bytes = await convertVideo(engine, conv.file, { format: conv.format, quality: conv.quality, height: conv.height, speed: conv.speed }, {
       duration: info.duration, onProgress: (f) => setProgress('convProg', f),
     });
     const ext = CONVERT_FORMATS[conv.format].ext;
