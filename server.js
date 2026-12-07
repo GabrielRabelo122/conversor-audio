@@ -85,7 +85,7 @@ async function route(req, res, store) {
   if (method === 'OPTIONS') {
     if (origin && !originAllowed) throw new HttpError(403, 'Origem não permitida.');
     res.writeHead(204, {
-      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, X-File-Name',
       'Access-Control-Max-Age': '600',
     });
@@ -93,7 +93,7 @@ async function route(req, res, store) {
   }
 
   // Proteção contra requisições de outros sites (CSRF) em rotas que alteram estado.
-  if (['POST', 'DELETE'].includes(method) && origin && !originAllowed) {
+  if (['POST', 'PUT', 'DELETE'].includes(method) && origin && !originAllowed) {
     throw new HttpError(403, 'Origem não permitida.');
   }
 
@@ -112,6 +112,27 @@ async function route(req, res, store) {
     const declared = Number(req.headers['content-length']) || 0;
     const file = await store.saveUpload(req, { name, declaredSize: declared });
     return sendJson(res, 201, { file });
+  }
+
+  // Envio em partes e retomável: o cliente guarda o id e só reenvia as partes que faltam.
+  if (method === 'POST' && p === '/api/uploads') {
+    const body = await readJson(req);
+    const upload = await store.startUpload({ name: String(body.name || 'audio').slice(0, 300), size: Number(body.size) });
+    return sendJson(res, 201, { upload });
+  }
+
+  const up = /^\/api\/uploads\/([0-9a-f-]{36})(?:(\/chunks\/(\d+)|\/complete))?$/.exec(p);
+  if (up) {
+    const id = up[1];
+    if (method === 'GET' && !up[2]) return sendJson(res, 200, { upload: store.getUploadStatus(id) });
+    if (method === 'PUT' && up[3] !== undefined) {
+      return sendJson(res, 200, { upload: await store.writeChunk(id, Number(up[3]), req) });
+    }
+    if (method === 'POST' && up[2] === '/complete') return sendJson(res, 201, { file: await store.completeUpload(id) });
+    if (method === 'DELETE' && !up[2]) {
+      await store.abortUpload(id);
+      return sendJson(res, 200, { ok: true });
+    }
   }
 
   let m = /^\/api\/files\/([0-9a-f-]{36})(\/audio)?$/.exec(p);

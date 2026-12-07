@@ -241,41 +241,167 @@ function pumpUploads() {
   }
 }
 
-function upload(entry) {
-  return new Promise((resolve) => {
+// ---------- Envio em partes, retomável ----------
+// O arquivo vai em partes de 8 MB. Se a conexão cai, só a parte que falhou é refeita,
+// e o envio continua de onde parou. O id do envio fica salvo, então ao recarregar a página
+// basta escolher o mesmo arquivo para retomar.
+
+const CHUNK_BYTES = 8 * 1024 * 1024;
+const CHUNK_PARALLEL = 3;
+const RESUME_KEY = 'conversor-audio:uploads';
+const RETRY_MAX_MS = 15000;
+
+class Permanent extends Error {} // erro que não adianta tentar de novo
+
+function fingerprint(file) { return [file.name, file.size, file.lastModified].join('|'); }
+function savedUploads() { try { return JSON.parse(localStorage.getItem(RESUME_KEY) || '{}'); } catch { return {}; } }
+function rememberUpload(fp, id) { try { const m = savedUploads(); m[fp] = id; localStorage.setItem(RESUME_KEY, JSON.stringify(m)); } catch { /* sem armazenamento */ } }
+function forgetUpload(fp) { try { const m = savedUploads(); delete m[fp]; localStorage.setItem(RESUME_KEY, JSON.stringify(m)); } catch { /* ignora */ } }
+
+async function responseError(res) {
+  let data = {}; try { data = await res.json(); } catch { /* sem corpo */ }
+  const retriable = res.status >= 500 || res.status === 408 || res.status === 429;
+  const err = retriable ? new Error(data.error || `Erro ${res.status}`) : new Permanent(data.error || `Erro ${res.status}`);
+  err.status = res.status;
+  return err;
+}
+
+async function jsonFetch(url, opts = {}) {
+  let res;
+  try { res = await fetch(url, opts); } catch { throw new Error('rede'); } // falha de rede: tenta de novo
+  if (!res.ok) throw await responseError(res);
+  return res.json();
+}
+
+// Envia uma parte. Usa XHR para ter o progresso de envio dessa parte.
+function sendChunk(id, index, blob, onProgress) {
+  return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', API + '/api/files');
+    xhr.open('PUT', `${API}/api/uploads/${id}/chunks/${index}`);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.setRequestHeader('X-File-Name', encodeURIComponent(entry.name));
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) {
-        entry.uploadPct = ev.loaded / ev.total;
-        renderRow(entry);
-      }
-    };
+    xhr.upload.onprogress = (ev) => onProgress(ev.loaded);
     xhr.onload = () => {
-      let body = {};
-      try { body = JSON.parse(xhr.responseText); } catch { /* resposta vazia */ }
-      if (xhr.status === 201) {
-        entry.serverId = body.file.id;
-        entry.meta = body.file.meta;
-        entry.status = 'ready';
-        if (entry.removed) fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' });
-      } else {
-        entry.status = 'error';
-        entry.error = body.error || `Falha no envio (${xhr.status}).`;
-      }
-      renderRow(entry);
-      resolve();
+      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      let data = {}; try { data = JSON.parse(xhr.responseText); } catch { /* sem corpo */ }
+      const retriable = xhr.status >= 500 || xhr.status === 408 || xhr.status === 429;
+      const err = retriable ? new Error(data.error || `Erro ${xhr.status}`) : new Permanent(data.error || `Erro ${xhr.status}`);
+      err.status = xhr.status;
+      reject(err);
     };
-    xhr.onerror = () => {
-      entry.status = 'error';
-      entry.error = 'A conexão com o servidor foi perdida durante o envio.';
-      renderRow(entry);
-      resolve();
-    };
-    xhr.send(entry.file);
+    xhr.onerror = () => reject(new Error('rede'));
+    xhr.onabort = () => reject(new Error('rede'));
+    xhr.send(blob);
   });
+}
+
+// Repete a operação até dar certo, esperando mais a cada falha. Sem rede, espera voltar.
+async function withRetry(entry, fn) {
+  let delay = 1000;
+  for (;;) {
+    if (entry.removed) throw new Permanent('Envio cancelado.');
+    try {
+      const out = await fn();
+      if (entry.note) { entry.note = ''; renderRow(entry); }
+      return out;
+    } catch (err) {
+      if (err instanceof Permanent) throw err;
+      entry.note = 'Conexão perdida. Tentando de novo: o envio continua de onde parou.';
+      renderRow(entry);
+      if (!navigator.onLine) await new Promise((r) => window.addEventListener('online', r, { once: true }));
+      else await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(delay * 2, RETRY_MAX_MS);
+    }
+  }
+}
+
+async function uploadResumable(entry) {
+  const file = entry.file;
+  const fp = fingerprint(file);
+  let up = null;
+  const saved = savedUploads()[fp];
+  if (saved) {
+    try {
+      up = (await withRetry(entry, () => jsonFetch(`${API}/api/uploads/${saved}`))).upload;
+    } catch (err) {
+      if (!(err instanceof Permanent)) throw err;
+      forgetUpload(fp); // o servidor não tem mais esse envio: começa de novo
+    }
+  }
+  if (!up) {
+    up = (await withRetry(entry, () => jsonFetch(`${API}/api/uploads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: entry.name, size: file.size }),
+    }))).upload;
+    rememberUpload(fp, up.id);
+  }
+  entry.uploadId = up.id;
+
+  const chunkBytes = up.chunkSize || CHUNK_BYTES;
+  const bytesOf = (i) => Math.min(chunkBytes, file.size - i * chunkBytes);
+  const have = new Set(up.received);
+  const inflight = new Map(); // parte -> bytes enviados até agora
+  let doneBytes = 0;
+  have.forEach((i) => { doneBytes += bytesOf(i); });
+  const report = () => {
+    let s = doneBytes;
+    inflight.forEach((v) => { s += v; });
+    entry.uploadPct = Math.min(1, s / file.size);
+    renderRow(entry);
+  };
+  report();
+
+  const todo = [];
+  for (let i = 0; i < up.chunks; i++) if (!have.has(i)) todo.push(i);
+  let next = 0;
+  let stop = false;
+  const worker = async () => {
+    while (next < todo.length && !stop) {
+      if (entry.removed) { stop = true; return; }
+      const i = todo[next++];
+      const blob = file.slice(i * chunkBytes, i * chunkBytes + bytesOf(i));
+      try {
+        await withRetry(entry, () => {
+          inflight.set(i, 0);
+          return sendChunk(up.id, i, blob, (loaded) => { inflight.set(i, loaded); report(); });
+        });
+      } finally {
+        inflight.delete(i);
+      }
+      doneBytes += blob.size;
+      report();
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(CHUNK_PARALLEL, todo.length) }, worker));
+  } catch (err) {
+    stop = true;
+    throw err;
+  }
+  if (entry.removed) throw new Permanent('Envio cancelado.');
+
+  const res = await withRetry(entry, () => jsonFetch(`${API}/api/uploads/${up.id}/complete`, { method: 'POST' }));
+  forgetUpload(fp);
+  return res.file;
+}
+
+function upload(entry) {
+  return uploadResumable(entry)
+    .then((f) => {
+      entry.serverId = f.id;
+      entry.meta = f.meta;
+      entry.uploadId = null;
+      entry.note = '';
+      entry.status = 'ready';
+      if (entry.removed) fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' });
+    })
+    .catch((err) => {
+      if (entry.removed) return;
+      entry.status = 'error';
+      entry.note = '';
+      entry.error = err instanceof Permanent ? err.message : 'Não consegui enviar o arquivo.';
+    })
+    .finally(() => renderRow(entry));
 }
 
 async function removeEntry(entry) {
@@ -284,6 +410,9 @@ async function removeEntry(entry) {
   entry.el?.remove();
   if (entry.serverId) {
     fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' }).catch(() => {});
+  } else if (entry.uploadId) {
+    fetch(`${API}/api/uploads/${entry.uploadId}`, { method: 'DELETE' }).catch(() => {});
+    if (entry.file) forgetUpload(fingerprint(entry.file));
   }
   refreshSummary();
 }
@@ -376,7 +505,7 @@ function computePlan(entry) {
 
 function statusFor(entry) {
   if (entry.status === 'uploading') {
-    return { text: `Enviando… ${pct(entry.uploadPct)}`, bar: entry.uploadPct, cls: 'muted' };
+    return { text: entry.note || `Enviando… ${pct(entry.uploadPct)}`, bar: entry.uploadPct, cls: entry.note ? 'warn' : 'muted' };
   }
   if (entry.status === 'error') return { text: entry.error, cls: 'err' };
 
