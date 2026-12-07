@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Converta vídeos, corte vídeos longos em takes e sincronize um áudio bom com o vídeo. Tudo no seu navegador.">
+  <title>Ferramentas de Vídeo</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231F4D41'/%3E%3Cpath d='M12 9l11 7-11 7z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/video/video.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        <div>
+          <h1>Ferramentas de Vídeo</h1>
+          <p class="tagline">Tudo roda no seu navegador. Seus vídeos não são enviados para a internet.</p>
+        </div>
+      </div>
+      <nav class="nav" aria-label="Ferramentas">
+        <a href="/">Áudio</a>
+        <a href="/video.html" aria-current="page">Vídeo</a>
+      </nav>
+    </header>
+
+    <div class="tabs" role="tablist" aria-label="Ferramenta">
+      <button type="button" role="tab" id="tabCut" aria-selected="true" aria-controls="paneCut">Cortar e sincronizar</button>
+      <button type="button" role="tab" id="tabConv" aria-selected="false" aria-controls="paneConv">Converter formato</button>
+    </div>
+
+    <p class="alert" id="alert" role="alert" hidden></p>
+    <p class="engine-note" id="engineNote" role="status" hidden></p>
+
+    <section id="paneCut" role="tabpanel" aria-labelledby="tabCut" class="vpane">
+      <div class="vgrid">
+        <div class="vcard">
+          <h2>1. Vídeo</h2>
+          <label class="drop small" id="dropVideo" for="videoInput">
+            <input id="videoInput" type="file" hidden accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v">
+            <strong class="drop-title" id="videoName">Escolha o vídeo</strong>
+            <span class="drop-sub" id="videoMeta">MP4, MOV, MKV, WebM… <span class="link-like">escolher</span></span>
+          </label>
+        </div>
+        <div class="vcard">
+          <h2>2. Áudio bom <span class="opt">(opcional)</span></h2>
+          <label class="drop small" id="dropGood" for="goodInput">
+            <input id="goodInput" type="file" hidden accept="audio/*,video/*,.wav,.mp3,.m4a,.flac,.aac,.ogg,.opus">
+            <strong class="drop-title" id="goodName">Escolha o áudio da mesa</strong>
+            <span class="drop-sub" id="goodMeta">Gravação longa que contém o trecho do vídeo. <span class="link-like">escolher</span></span>
+          </label>
+          <p class="hint">Eu encontro onde o vídeo está dentro desse áudio, alinho e troco o som da câmera pelo som bom.</p>
+        </div>
+      </div>
+
+      <div class="vcard">
+        <h2>3. Cortes</h2>
+        <div class="row-opts">
+          <label class="check"><input type="checkbox" id="doCut" checked> Cortar em takes</label>
+          <label class="field"><span>de</span><input id="minTake" type="number" min="10" max="300" value="40" inputmode="numeric" aria-label="Duração mínima do take em segundos"><span>a</span><input id="maxTake" type="number" min="20" max="600" value="90" inputmode="numeric" aria-label="Duração máxima do take em segundos"><span>segundos</span></label>
+        </div>
+        <p class="hint">Os cortes procuram pausas na fala e quadros-chave, para sair rápido e sem perder qualidade.</p>
+        <div class="btns">
+          <button type="button" class="primary" id="analyze" disabled>Analisar</button>
+          <button type="button" class="ghost" id="cancel" hidden>Cancelar</button>
+        </div>
+        <div class="progress big" id="prog" hidden><span></span></div>
+        <p class="status" id="progText" aria-live="polite"></p>
+      </div>
+
+      <div class="vcard" id="syncCard" hidden>
+        <h2>Sincronização encontrada</h2>
+        <div id="syncBadge" class="badge"></div>
+        <p id="syncText"></p>
+        <ul class="notes-list" id="syncNotes"></ul>
+        <div class="row-opts">
+          <button type="button" class="secondary" id="preview">Ouvir prévia de 12 s</button>
+          <label class="field"><span>Ajuste fino</span><input id="nudge" type="number" step="10" value="0" inputmode="numeric" aria-label="Ajuste fino em milissegundos"><span>ms</span></label>
+        </div>
+        <video id="previewVideo" controls playsinline hidden></video>
+        <label class="check" id="confirmRow" hidden><input type="checkbox" id="confirmSync"> Assisti à prévia e a sincronia está correta</label>
+      </div>
+
+      <div class="vcard" id="planCard" hidden>
+        <h2>Takes planejados</h2>
+        <p class="hint" id="planInfo"></p>
+        <ol class="takes" id="takesList"></ol>
+        <div class="btns">
+          <button type="button" class="primary" id="generate">Gerar</button>
+          <button type="button" class="secondary" id="zipAll" hidden>Baixar tudo (.zip)</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="paneConv" role="tabpanel" aria-labelledby="tabConv" class="vpane" hidden>
+      <div class="vcard">
+        <h2>Vídeo</h2>
+        <label class="drop small" id="dropConv" for="convInput">
+          <input id="convInput" type="file" hidden accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v">
+          <strong class="drop-title" id="convName">Escolha o vídeo</strong>
+          <span class="drop-sub" id="convMeta"><span class="link-like">escolher</span></span>
+        </label>
+        <h2 class="sp">Formato</h2>
+        <div class="chips" id="convFormats" role="radiogroup" aria-label="Formato de saída"></div>
+        <h2 class="sp">Qualidade</h2>
+        <div class="chips" id="convQuality" role="radiogroup" aria-label="Qualidade"></div>
+        <h2 class="sp">Altura máxima</h2>
+        <div class="chips" id="convHeight" role="radiogroup" aria-label="Altura máxima"></div>
+        <div class="btns">
+          <button type="button" class="primary" id="convert" disabled>Converter</button>
+          <button type="button" class="ghost" id="convCancel" hidden>Cancelar</button>
+        </div>
+        <div class="progress big" id="convProg" hidden><span></span></div>
+        <p class="status" id="convText" aria-live="polite"></p>
+        <div id="convResult"></div>
+      </div>
+    </section>
+
+    <p class="fine foot">O processamento usa a memória do seu aparelho. Para arquivos muito grandes (acima de ~1 GB), prefira um computador. Motor: FFmpeg (WebAssembly), licença GPL — <a href="/vendor/NOTICE.md">avisos</a>.</p>
+  </div>
+  <script type="module" src="/video/video-app.js"></script>
+</body>
+</html>

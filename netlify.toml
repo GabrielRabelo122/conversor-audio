@@ -8,4 +8,11 @@
   [headers.values]
     X-Content-Type-Options = "nosniff"
     Referrer-Policy = "no-referrer"
-    Content-Security-Policy = "default-src 'self'; style-src 'self'; media-src 'self' https:; img-src 'self' data:; connect-src 'self' https:; object-src 'none'; base-uri 'none'"
+    # 'wasm-unsafe-eval' é necessário para o FFmpeg (WebAssembly) das ferramentas de vídeo, que rodam no navegador.
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; media-src 'self' blob: https:; img-src 'self' data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'none'"
+
+# Motor de vídeo (32 MB): nunca muda sem trocar de versão, então o navegador pode guardar por um ano.
+[[headers]]
+  for = "/vendor/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

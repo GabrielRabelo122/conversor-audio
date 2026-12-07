@@ -1,0 +1,187 @@
+// Operações de vídeo montadas sobre o Engine (FFmpeg no navegador).
+import { parseProgressTime } from './engine.js';
+
+const SR = 8000;
+
+export function fmtClock(sec, decimals = 0) {
+  if (!isFinite(sec)) return '–';
+  const sign = sec < 0 ? '-' : '';
+  sec = Math.abs(sec);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec - h * 3600 - m * 60;
+  const ss = s.toFixed(decimals).padStart(decimals ? 3 + decimals : 2, '0');
+  return `${sign}${h ? h + ':' + String(m).padStart(2, '0') : m}:${ss}`;
+}
+
+/** Lê duração e streams. Lança Error em português se o arquivo não for mídia. */
+export async function probeMedia(engine, file) {
+  const m = await engine.mount(file);
+  try {
+    const { text } = await engine.probe(['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', m.path]);
+    let j;
+    try { j = JSON.parse(text); } catch { j = null; }
+    const streams = j?.streams || [];
+    if (!streams.length) throw new Error(`Não consegui ler "${file.name}". O arquivo parece não ser um vídeo/áudio válido.`);
+    const v = streams.find((s) => s.codec_type === 'video' && s.disposition?.attached_pic !== 1);
+    const a = streams.find((s) => s.codec_type === 'audio');
+    const duration = Number(j.format?.duration) || Number(v?.duration) || Number(a?.duration) || 0;
+    if (!(duration > 0)) throw new Error(`Não consegui descobrir a duração de "${file.name}".`);
+    let fps = 0;
+    if (v?.avg_frame_rate && /^\d+\/\d+$/.test(v.avg_frame_rate)) {
+      const [n, d] = v.avg_frame_rate.split('/').map(Number);
+      fps = d ? n / d : 0;
+    }
+    return {
+      duration,
+      hasVideo: !!v, hasAudio: !!a,
+      vcodec: v?.codec_name || null, acodec: a?.codec_name || null,
+      width: v?.width || 0, height: v?.height || 0, fps,
+      container: j.format?.format_name || '',
+    };
+  } finally {
+    await engine.unmount(m.dir);
+  }
+}
+
+/** Áudio mono 8 kHz (Int16Array) de um arquivo, para a análise de sincronia. */
+export async function extractPcm(engine, file, { duration, onProgress } = {}) {
+  const m = await engine.mount(file);
+  const out = '/a8k.pcm';
+  try {
+    const r = await engine.exec(['-v', 'error', '-stats', '-i', m.path, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', String(SR), '-f', 's16le', '-y', out], {
+      onLine: (line) => {
+        const t = parseProgressTime(line);
+        if (t != null && duration && onProgress) onProgress(Math.min(1, t / duration));
+      },
+    });
+    if (r.code !== 0) throw new Error(`Não consegui extrair o áudio de "${file.name}". Ele tem trilha de áudio?`);
+    const bytes = await engine.readFile(out);
+    // copia para um buffer alinhado (o do wasm pode não estar alinhado a 2 bytes)
+    const copy = new Uint8Array(bytes.length - (bytes.length % 2));
+    copy.set(bytes.subarray(0, copy.length));
+    return new Int16Array(copy.buffer);
+  } finally {
+    await engine.deleteFile(out);
+    await engine.unmount(m.dir);
+  }
+}
+
+/** Tempos (s) dos quadros-chave do vídeo, em ordem. */
+export async function probeKeyframes(engine, file) {
+  const m = await engine.mount(file);
+  try {
+    const { text } = await engine.probe(['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', m.path]);
+    const out = [];
+    for (const line of text.split('\n')) {
+      const [t, flags] = line.trim().split(',');
+      if (flags && flags.includes('K') && t && isFinite(Number(t))) out.push(Number(t));
+    }
+    return out.sort((a, b) => a - b);
+  } finally {
+    await engine.unmount(m.dir);
+  }
+}
+
+/** Roda a análise de sincronia num Worker. */
+export function runSync(srcPcm, refPcm, { onProgress } = {}) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL('./sync-worker.js', import.meta.url), { type: 'module' });
+    w.onmessage = (ev) => {
+      const d = ev.data;
+      if (d.type === 'progress') onProgress?.(d.f, d.text);
+      else if (d.type === 'done') { w.terminate(); resolve(d.result); }
+      else if (d.type === 'error') { w.terminate(); reject(new Error(d.message)); }
+    };
+    w.onerror = (e) => { w.terminate(); reject(new Error(e.message || 'Falha na análise de sincronia.')); };
+    w.postMessage({ src: srcPcm, ref: refPcm });
+  });
+}
+
+const f3 = (x) => (Math.round(x * 1000) / 1000).toString();
+
+/**
+ * Monta os argumentos do ffmpeg para exportar [start, end) do vídeo.
+ * sync = { offsetSec, rate } liga o tempo t do vídeo ao áudio bom: t_bom = offsetSec + rate * t.
+ * Entradas: 0 = vídeo, 1 = áudio bom (se houver).
+ */
+export function buildTakeArgs({ video, good, start, end, reencode, sync, out, canCopyVideo = true }) {
+  const dur = end - start;
+  const args = ['-v', 'error', '-stats'];
+  // +0,5 ms: garante cair no quadro-chave que escolhemos, não no anterior
+  args.push('-ss', f3(start + (reencode ? 0 : 0.0005)), '-i', video);
+  const copyV = !reencode && canCopyVideo;
+  if (good && sync) {
+    const rate = sync.rate || 1;
+    const goodStart = sync.offsetSec + rate * start;
+    const pad = goodStart < 0 ? -goodStart / rate : 0; // silêncio no começo se o áudio bom ainda não existia
+    args.push('-ss', f3(Math.max(0, goodStart)), '-t', f3(rate * (dur - pad) + 0.5), '-i', good);
+    const filters = [];
+    if (Math.abs(rate - 1) > 1e-7) filters.push(`atempo=${rate.toFixed(8)}`);
+    if (pad > 0.0005) filters.push(`adelay=${Math.round(pad * 1000)}:all=1`);
+    filters.push('apad');
+    args.push('-map', '0:v:0', '-map', '1:a:0', '-af', filters.join(','));
+    args.push('-c:v', ...(copyV ? ['copy'] : ['libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p']));
+    args.push('-c:a', 'aac', '-b:a', '192k');
+  } else {
+    args.push('-map', '0:v:0', '-map', '0:a:0?');
+    if (copyV) args.push('-c', 'copy');
+    else args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k');
+  }
+  args.push('-t', f3(dur), '-avoid_negative_ts', 'make_zero', '-movflags', '+faststart', '-y', out);
+  return args;
+}
+
+/** Roda um take e devolve os bytes do MP4. */
+export async function exportTake(engine, videoFile, goodFile, take, sync, { onProgress, canCopyVideo = true } = {}) {
+  const mv = await engine.mount(videoFile);
+  const mg = goodFile ? await engine.mount(goodFile) : null;
+  const out = '/take.mp4';
+  try {
+    const args = buildTakeArgs({ video: mv.path, good: mg?.path, start: take.start, end: take.end, reencode: take.reencode, sync: mg ? sync : null, out, canCopyVideo });
+    const dur = take.end - take.start;
+    const r = await engine.exec(args, {
+      onLine: (line) => { const t = parseProgressTime(line); if (t != null && onProgress) onProgress(Math.min(1, t / dur)); },
+    });
+    if (r.code !== 0) throw new Error('O ffmpeg não conseguiu gerar este trecho.\n' + r.log.split('\n').slice(-6).join('\n'));
+    return await engine.readFile(out);
+  } finally {
+    await engine.deleteFile(out);
+    if (mg) await engine.unmount(mg.dir);
+    await engine.unmount(mv.dir);
+  }
+}
+
+export const CONVERT_FORMATS = {
+  mp4: { label: 'MP4 (H.264)', ext: 'mp4', v: ['libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'], a: ['aac', '-b:a', '160k'], extra: ['-movflags', '+faststart'], crf: true },
+  webm: { label: 'WebM (VP8)', ext: 'webm', v: ['libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '0'], a: ['libopus', '-b:a', '128k'], extra: [], crf: true },
+  mov: { label: 'MOV (H.264)', ext: 'mov', v: ['libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'], a: ['aac', '-b:a', '160k'], extra: [], crf: true },
+  mkv: { label: 'MKV (H.264)', ext: 'mkv', v: ['libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'], a: ['aac', '-b:a', '160k'], extra: [], crf: true },
+};
+
+export function buildConvertArgs({ input, out, format, quality = 'media', height = 0 }) {
+  const f = CONVERT_FORMATS[format];
+  const crf = { alta: 20, media: 24, baixa: 29 }[quality] ?? 24;
+  const args = ['-v', 'error', '-stats', '-i', input, '-map', '0:v:0?', '-map', '0:a:0?'];
+  const vf = [];
+  if (height) vf.push(`scale=-2:'min(${height},ih)'`);
+  if (vf.length) args.push('-vf', vf.join(','));
+  args.push('-c:v', ...f.v, '-crf', String(f.crf && format === 'webm' ? crf + 6 : crf));
+  args.push('-c:a', ...f.a, ...f.extra, '-y', out);
+  return args;
+}
+
+export async function convertVideo(engine, file, opts, { onProgress, duration } = {}) {
+  const m = await engine.mount(file);
+  const out = `/conv.${CONVERT_FORMATS[opts.format].ext}`;
+  try {
+    const r = await engine.exec(buildConvertArgs({ input: m.path, out, ...opts }), {
+      onLine: (line) => { const t = parseProgressTime(line); if (t != null && duration && onProgress) onProgress(Math.min(1, t / duration)); },
+    });
+    if (r.code !== 0) throw new Error('O ffmpeg não conseguiu converter este vídeo.\n' + r.log.split('\n').slice(-6).join('\n'));
+    return await engine.readFile(out);
+  } finally {
+    await engine.deleteFile(out);
+    await engine.unmount(m.dir);
+  }
+}

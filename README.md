@@ -77,3 +77,14 @@ test/                testes unitários e de integração
 - Arquivos ficam em uma pasta temporária privada (`0700`) criada no início e apagada ao encerrar.
 - O servidor escuta apenas em `127.0.0.1`, e requisições de outras origens são rejeitadas.
 - Tags e capa são removidas quando a opção de metadados está desligada.
+
+
+## Ferramentas de vídeo (`/video.html`)
+
+Tudo roda no navegador, com FFmpeg em WebAssembly (nada é enviado ao servidor):
+
+- **Sincronizar áudio bom**: informe o vídeo e uma gravação longa (ex.: áudio da mesa). O sistema acha onde o vídeo está dentro do áudio (correlação de envelopes + refinamento GCC-PHAT, correção de deriva de relógio) e troca o som da câmera. Mostra a confiança e uma prévia para você confirmar.
+- **Cortar em takes** de 40 s a 1 min 30 (configurável), preferindo pausas da fala e quadros-chave (corte sem recodificar).
+- **Converter formato**: MP4, WebM, MOV, MKV.
+
+Código em `public/video/` (`sync-core.js`, `planner-cuts.js`, `pipeline.js`, `engine.js`). O motor fica em `public/vendor/` (licença GPL, ver `NOTICE.md`). Testes: `npm test`.

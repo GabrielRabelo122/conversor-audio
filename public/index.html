@@ -8,6 +8,7 @@
   <title>Conversor de Áudio</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231F4D41'/%3E%3Cpath d='M9 13v6M13 10v12M17 8v16M21 11v10M25 14v4' stroke='%23fff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/video/video.css">
 </head>
 <body>
   <div class="app">
@@ -19,6 +20,10 @@
           <p class="tagline">Converta e comprima localmente. Seus arquivos não saem do seu computador.</p>
         </div>
       </div>
+      <nav class="nav" aria-label="Ferramentas">
+        <a href="/" aria-current="page">Áudio</a>
+        <a href="/video.html">Vídeo</a>
+      </nav>
       <div class="engine" id="engine" role="status">
         <span class="dot" aria-hidden="true"></span><span id="engineText">Verificando FFmpeg…</span>
       </div>
