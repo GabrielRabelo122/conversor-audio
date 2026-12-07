@@ -411,7 +411,7 @@ export function alignAudio(src, ref, { onProgress = () => {}, windowSec = 8 } = 
     const ys = good.map((g) => g.offset);
     const span = Math.max(...xs) - Math.min(...xs);
     const med = median(ys);
-    if (good.length >= 4 && span >= 0.5 * refSec) {
+    if (good.length >= 4 && span >= 0.3 * refSec) {
       const { a, b } = theilSen(xs, ys);
       const resid = ys.map((y, i) => Math.abs(y - (a + b * xs[i])));
       residualMs = median(resid) * 1000;
