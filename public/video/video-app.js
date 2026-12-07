@@ -177,7 +177,7 @@ async function transcribeSpeech(vinfo, sync, say) {
   say('Extraindo o áudio para a transcrição…', 0.82);
   const pcm = await extractPcm(engine, src, { duration: srcDur, start: ws, len, sr: SAMPLE_RATE, onProgress: (f) => say('Extraindo o áudio para a transcrição…', 0.82 + 0.02 * f) });
   const tr = createTranscriber({
-    onProgress: (f, file) => say(`Baixando o reconhecimento de fala (só na primeira vez, cerca de 77 MB): ${Math.round(f * 100)}%`, 0.84),
+    onProgress: (f, file) => say(`Baixando o reconhecimento de fala (só na primeira vez, cerca de 250 MB): ${Math.round(f * 100)}%`, 0.84),
   });
   try {
     say('Carregando o reconhecimento de fala…', 0.84);

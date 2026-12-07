@@ -2,7 +2,7 @@
 // O modelo é baixado do Hugging Face na primeira vez e fica no cache do navegador.
 import { pipeline, env } from '../vendor/transformers/transformers.bundle.js';
 
-const MODEL = 'onnx-community/whisper-base';
+const MODEL = 'onnx-community/whisper-small';
 const post = (m, transfer) => self.postMessage(m, transfer || []);
 
 env.allowLocalModels = false;

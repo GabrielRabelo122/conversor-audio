@@ -91,4 +91,4 @@ Código em `public/video/` (`sync-core.js`, `planner-cuts.js`, `pipeline.js`, `e
 
 ### Transcrição e títulos dos takes
 
-Na aba Vídeo, a fala é transcrita no próprio navegador com o Whisper (modelo `whisper-base`, gratuito, sem chave de API). Com isso, os cortes caem no fim das frases e cada take recebe um título (palavras-chave da fala) e um trecho do começo da fala. Na primeira vez o modelo (cerca de 77 MB) é baixado e fica em cache. Transcrever leva cerca de metade da duração do áudio no navegador. O título é por palavras-chave, não um resumo gerado por IA.
+Na aba Vídeo, a fala é transcrita no próprio navegador com o Whisper (modelo `whisper-small`, gratuito, sem chave de API). Com isso, os cortes caem no fim das frases e buscam um gancho no começo; cada take recebe um título (a frase de gancho, ou palavras-chave) e um trecho da fala. Na primeira vez o modelo (cerca de 250 MB) é baixado e fica em cache. Transcrever leva cerca de metade da duração do áudio no navegador. Os títulos e ganchos saem de regras sobre palavras, não de IA generativa.
