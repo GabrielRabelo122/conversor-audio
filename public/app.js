@@ -854,3 +854,9 @@ function init() {
 }
 
 init();
+
+// Site com servidor separado (ex.: Netlify + Render): os arquivos são enviados ao servidor.
+if (API) {
+  const tagline = $('#tagline');
+  if (tagline) tagline.textContent = 'Converta e comprima aqui. Os arquivos são enviados ao servidor para converter e apagados em até 6 horas.';
+}
