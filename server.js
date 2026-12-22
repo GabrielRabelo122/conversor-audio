@@ -87,7 +87,7 @@ async function route(req, res, store) {
     if (origin && !originAllowed) throw new HttpError(403, 'Origem não permitida.');
     res.writeHead(204, {
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-File-Name',
+      'Access-Control-Allow-Headers': 'Content-Type, X-File-Name, Range',
       'Access-Control-Max-Age': '600',
     });
     return res.end();
@@ -139,7 +139,7 @@ async function route(req, res, store) {
   // Link do Google Drive: o servidor baixa o arquivo; o cliente acompanha pelo id.
   if (method === 'POST' && p === '/api/imports') {
     const body = await readJson(req);
-    return sendJson(res, 201, { import: await store.startImport(String(body.url || '').slice(0, 2000)) });
+    return sendJson(res, 201, { import: await store.startImport(String(body.url || '').slice(0, 2000), { anyMedia: body.anyMedia === true }) });
   }
   const imp = /^\/api\/imports\/([0-9a-f-]{36})$/.exec(p);
   if (imp) {

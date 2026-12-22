@@ -57,6 +57,7 @@ MB é decimal (1 MB = 1 000 000 bytes), o mesmo critério de taxas de bits.
 
 Cole o link do arquivo e clique em **Baixar e converter** (vários links: separe com espaço).
 O arquivo precisa estar como "Qualquer pessoa com o link". Links de pasta e de documentos do Google não funcionam.
+Na aba Vídeo funciona igual: o servidor baixa, entrega ao navegador (onde o vídeo é processado) e apaga a cópia.
 O servidor só acessa endereços do Google, montados a partir do id do arquivo.
 
 ## Testes

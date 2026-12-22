@@ -5,6 +5,7 @@ import { makeZip } from './zip.js';
 import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify, hookStarts } from './transcript.js';
 import { transcribeAudio, SAMPLE_RATE } from './transcribe-core.js';
 import { createTranscriber } from './transcribe-client.js';
+import { bindDriveForm } from './drive-link.js';
 
 const $ = (id) => document.getElementById(id);
 const engine = new Engine({ onStatus: (t) => setNote(t) });
@@ -51,18 +52,29 @@ function resetResults() {
   setProgress('prog', null); $('progText').textContent = '';
 }
 
-function updateAnalyze() { $('analyze').disabled = S.busy || !S.video; }
+function updateAnalyze() { $('analyze').disabled = S.busy || !S.video || !!driveVideo?.busy || !!driveGood?.busy; }
 
-bindDrop('dropVideo', 'videoInput', (f) => {
+let driveVideo = null; let driveGood = null; // downloads do Drive em andamento
+
+function setVideo(f) {
   S.video = { file: f }; resetResults(); showAlert('');
   $('videoName').textContent = f.name; $('videoMeta').textContent = sizeText(f.size);
   $('dropVideo').classList.add('has'); updateAnalyze();
-});
-bindDrop('dropGood', 'goodInput', (f) => {
+}
+function setGood(f) {
   S.good = { file: f }; resetResults(); showAlert('');
   $('goodName').textContent = f.name; $('goodMeta').textContent = sizeText(f.size);
   $('dropGood').classList.add('has'); updateAnalyze();
-});
+}
+// Escolher um arquivo do aparelho cancela o download do Drive daquele campo.
+bindDrop('dropVideo', 'videoInput', (f) => { driveVideo.cancel(); setVideo(f); });
+bindDrop('dropGood', 'goodInput', (f) => { driveGood.cancel(); setGood(f); });
+const driveOpts = {
+  onError: showAlert, onChange: updateAnalyze,
+  canStart: () => { if (S.busy) showAlert('Espere terminar ou cancele antes de trocar o arquivo.'); return !S.busy; },
+};
+driveVideo = bindDriveForm($('driveVideo'), { ...driveOpts, onFile: setVideo });
+driveGood = bindDriveForm($('driveGood'), { ...driveOpts, onFile: setGood });
 
 // ------------------------------------------------------------------ análise
 function setBusy(b) {
@@ -336,7 +348,9 @@ $('zipAll').onclick = () => {
 };
 
 // ------------------------------------------------------------------ conversor
-const conv = { file: null, info: null, format: 'mp4', quality: 'media', height: 0, speed: 'equilibrada' };
+const MAX_CONVERT = 1.5e9;
+const TOO_BIG = 'Este arquivo é grande demais para converter no navegador (limite prático ~1,5 GB). Use um computador com mais memória ou corte o vídeo antes.';
+const conv = { busy: false, file: null, info: null, format: 'mp4', quality: 'media', height: 0, speed: 'equilibrada' };
 function chips(id, items, key, onPick) {
   const box = $(id);
   items.forEach(([val, label]) => {
@@ -350,17 +364,25 @@ chips('convQuality', [['alta', 'Alta'], ['media', 'Equilibrada'], ['baixa', 'Men
 chips('convSpeed', [['equilibrada', 'Equilibrada (menor arquivo)'], ['rapida', 'Rápida (arquivo maior)']], 'speed');
 chips('convHeight', [[0, 'Original'], [1080, '1080p'], [720, '720p'], [480, '480p']], 'height');
 
-bindDrop('dropConv', 'convInput', (f) => {
+function setConv(f) {
   conv.file = f; $('convName').textContent = f.name; $('convMeta').textContent = sizeText(f.size);
-  $('dropConv').classList.add('has'); $('convResult').replaceChildren(); $('convert').disabled = false; showAlert('');
+  $('dropConv').classList.add('has'); $('convResult').replaceChildren(); $('convert').disabled = conv.busy; showAlert('');
+}
+bindDrop('dropConv', 'convInput', (f) => { driveConv.cancel(); setConv(f); });
+const driveConv = bindDriveForm($('driveConv'), {
+  onError: showAlert,
+  onChange: () => { $('convert').disabled = conv.busy || driveConv.busy || !conv.file; },
+  canStart: () => { if (conv.busy) showAlert('Espere a conversão terminar ou cancele antes de trocar o arquivo.'); return !conv.busy; },
+  maxBytes: MAX_CONVERT, tooBig: TOO_BIG,
+  onFile: (f) => { setConv(f); $('convert').click(); }, // quem cola um link quer o vídeo convertido
 });
 
 $('convCancel').onclick = () => { S.cancelled = true; engine.cancel(); };
 $('convert').onclick = async () => {
-  showAlert(''); S.cancelled = false; $('convert').disabled = true; $('convCancel').hidden = false; $('convResult').replaceChildren();
+  showAlert(''); S.cancelled = false; conv.busy = true; $('convert').disabled = true; $('convCancel').hidden = false; $('convResult').replaceChildren();
   $('convText').textContent = 'Lendo o vídeo…'; setProgress('convProg', 0);
   try {
-    if (conv.file.size > 1.5e9) throw new Error('Este arquivo é grande demais para converter no navegador (limite prático ~1,5 GB). Use um computador com mais memória ou corte o vídeo antes.');
+    if (conv.file.size > MAX_CONVERT) throw new Error(TOO_BIG);
     const info = await probeMedia(engine, conv.file);
     if (!info.hasVideo) throw new Error('Esse arquivo não tem imagem. Para áudio, use a aba Áudio.');
     $('convText').textContent = 'Convertendo… (vídeos longos levam um tempo; mantenha esta aba aberta)';
@@ -374,7 +396,7 @@ $('convert').onclick = async () => {
     $('convResult').replaceChildren(a); $('convText').textContent = 'Pronto.';
   } catch (err) {
     if (S.cancelled) $('convText').textContent = 'Cancelado.'; else { showAlert(human(err)); $('convText').textContent = ''; }
-  } finally { setProgress('convProg', null); $('convCancel').hidden = true; $('convert').disabled = !conv.file; }
+  } finally { setProgress('convProg', null); $('convCancel').hidden = true; conv.busy = false; $('convert').disabled = !conv.file || driveConv.busy; }
 };
 
 // cabeçalho de segurança: o motor só é baixado quando precisar (primeira análise/conversão).

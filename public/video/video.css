@@ -78,3 +78,9 @@
 .t-timeline span { position: absolute; top: 0; bottom: 0; border-radius: 6px; background: var(--accent); }
 .takes .t-right { display: flex; align-items: center; }
 .takes a.dl { padding: 6px 12px; border-radius: var(--radius-sm); border: 1px solid var(--line-strong); }
+
+/* link do Google Drive */
+.vcard .drive { margin-top: 10px; }
+.vcard .drive-row input { font: inherit; font-size: 14px; color: var(--ink); }
+.vcard .drive .hint { font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) { .vcard .drive-row input { font-size: 16px; } }

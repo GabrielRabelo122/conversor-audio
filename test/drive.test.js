@@ -102,6 +102,21 @@ for (const [name, handler, re] of [
   });
 }
 
+test('vídeo sem som: aceito só com anyMedia, entregue por partes e apagado', async () => {
+  const body = Buffer.from('conteúdo sem faixa de áudio');
+  await withDrive((q, r) => { r.writeHead(200, { 'Content-Disposition': 'attachment; filename="v.mp4"', 'Content-Length': body.length }); r.end(body); }, async ({ base, post, get, srv }) => {
+    const { id } = (await (await post('/api/imports', { url: `https://drive.google.com/file/d/${ID}/view`, anyMedia: true })).json()).import;
+    const imp = await waitFor(async () => { const i = await get(id); return i.status === 'downloading' ? null : i; });
+    assert.equal(imp.status, 'done', imp.error);
+    const part = await fetch(`${base}/api/files/${id}/audio`, { headers: { Range: 'bytes=3-9' } });
+    assert.equal(part.status, 206);
+    assert.ok(body.subarray(3, 10).equals(Buffer.from(await part.arrayBuffer())));
+    assert.equal((await post('/api/jobs', { fileId: id, settings: { format: 'mp3' } })).status, 422);
+    await fetch(`${base}/api/imports/${id}`, { method: 'DELETE' });
+    assert.equal(srv.store.files.size, 0);
+  });
+});
+
 test('cancelar interrompe o download', async () => {
   let closed = false;
   await withDrive((req, res) => {
