@@ -42,6 +42,16 @@
           <span class="drop-formats">MP3 · WAV · AAC · FLAC · OGG · OPUS · M4A · até 4 GB por arquivo</span>
         </label>
 
+        <form class="drive" id="driveForm" novalidate>
+          <label for="driveUrl">Ou cole um link do Google Drive</label>
+          <div class="drive-row">
+            <input id="driveUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false"
+              placeholder="https://drive.google.com/file/d/…" aria-describedby="driveHint">
+            <button type="submit" class="btn solid">Baixar e converter</button>
+          </div>
+          <p class="hint" id="driveHint">O arquivo precisa estar como “Qualquer pessoa com o link”. A conversão usa as opções escolhidas e começa sozinha.</p>
+        </form>
+
         <div class="list-head" id="listHead" hidden>
           <span id="listCount"></span>
           <button type="button" class="ghost" id="clearAll">Limpar lista</button>

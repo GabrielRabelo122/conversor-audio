@@ -2,6 +2,7 @@
 // Uso: CHROME_PATH=/caminho/chromium node test/e2e/ui.e2e.mjs
 // Sobe o servidor sozinho em uma porta livre e confere o fluxo principal pela interface.
 import { createRequire } from 'node:module';
+import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,7 +24,16 @@ try {
   process.exit(0);
 }
 
-const srv = createServer({ workspace: ws, port: 0, host: '127.0.0.1' });
+// Drive de mentira: entrega um MP3 devagar, para o progresso aparecer.
+const mp3 = fs.readFileSync(path.join(FIX, 'src.mp3'));
+const drive = http.createServer((req, res) => {
+  if (req.url.includes('privado')) { res.writeHead(302, { Location: 'https://accounts.google.com/' }); return res.end(); }
+  res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': mp3.length, 'Content-Disposition': "attachment; filename*=UTF-8''Do%20Drive.mp3" });
+  res.write(mp3.subarray(0, mp3.length >> 1));
+  setTimeout(() => res.end(mp3.subarray(mp3.length >> 1)), 1500);
+});
+await new Promise((r) => drive.listen(0, '127.0.0.1', r));
+const srv = createServer({ workspace: ws, port: 0, host: '127.0.0.1', driveBase: `http://127.0.0.1:${drive.address().port}` });
 await new Promise((r) => (srv.server.listening ? r() : srv.server.once('listening', r)));
 const base = `http://127.0.0.1:${srv.server.address().port}`;
 const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox'] });
@@ -92,12 +102,31 @@ try {
   check('download entrega arquivo com nome correto', /attachment/.test(res.headers.get('content-disposition')) && body.byteLength > 1000);
 
   const unexpected = errors.filter((e) => !/status of 422/.test(e));
+  await page.click('#clearAll');
+  await page.fill('#driveUrl', 'https://drive.google.com/file/d/arquivo_privado_1/view');
+  await page.press('#driveUrl', 'Enter');
+  await page.waitForFunction(() => document.querySelector('.file .status')?.classList.contains('err'));
+  check('link privado do Drive explica como liberar', /Qualquer pessoa com o link/.test(await page.textContent('.file .status')));
+  await page.click('.file .remove');
+  await page.fill('#driveUrl', 'https://drive.google.com/file/d/arquivo_publico_1/view');
+  await page.click('#driveForm button');
+  await page.waitForFunction(() => /Baixando do Drive… [1-9]/.test(document.querySelector('.file .status')?.textContent || ''));
+  check('link do Drive mostra o progresso', true);
+  if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, 'drive.png') });
+  await page.waitForFunction(() => /Concluído/.test(document.querySelector('.file .status')?.textContent || ''), null, { timeout: 60000 });
+  check('link do Drive baixa e converte sozinho', /Do Drive/.test(await page.textContent('.file')));
+  await page.setViewportSize({ width: 375, height: 800 });
+  check('celular sem rolagem lateral', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, 'mobile.png') });
+
   check('sem erros inesperados de console ou de página (422 do arquivo inválido é esperado)', unexpected.length === 0, unexpected.join(' | '));
 } catch (e) {
   check('execução sem exceções', false, e.message);
 } finally {
   await browser.close();
   await srv.close();
+  drive.closeAllConnections();
+  drive.close();
 }
 const failed = results.filter(([, ok]) => !ok).length;
 console.log(`\n${results.length - failed}/${results.length} verificações de interface passaram`);

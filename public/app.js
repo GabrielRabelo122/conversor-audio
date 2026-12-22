@@ -33,6 +33,8 @@ let pollTimer = null;
 const el = {
   drop: $('#drop'),
   input: $('#fileInput'),
+  driveForm: $('#driveForm'),
+  driveUrl: $('#driveUrl'),
   list: $('#files'),
   listHead: $('#listHead'),
   listCount: $('#listCount'),
@@ -385,8 +387,57 @@ async function uploadResumable(entry) {
   return res.file;
 }
 
+// ---------- Google Drive ----------
+// O servidor baixa o arquivo direto do Drive; aqui só acompanhamos o progresso.
+
+function addDriveLinks(text) {
+  const links = text.split(/[\s,]+/).filter(Boolean);
+  if (!links.length) return false;
+  for (const url of links) {
+    const entry = {
+      localId: ++uid, name: 'Arquivo do Google Drive', size: 0, file: null, driveUrl: url,
+      status: 'uploading', uploadPct: 0, serverId: null, meta: null,
+      job: null, error: null, compareOpen: false, compareSrc: 'original', el: null, removed: false,
+    };
+    files.set(entry.localId, entry);
+    uploadQueue.push(entry);
+    renderRow(entry);
+  }
+  pumpUploads();
+  refreshSummary();
+  return true;
+}
+
+async function importDrive(entry) {
+  // Criar a importação não é repetido em falha de rede, para não baixar o arquivo duas vezes.
+  if (entry.removed) throw new Permanent('Importação cancelada.');
+  let imp = (await jsonFetch(`${API}/api/imports`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: entry.driveUrl }),
+  })).import;
+  entry.importId = imp.id;
+  while (imp.status === 'downloading') {
+    if (entry.removed) {
+      fetch(`${API}/api/imports/${imp.id}`, { method: 'DELETE' }).catch(() => {});
+      throw new Permanent('Importação cancelada.');
+    }
+    if (imp.name) entry.name = imp.name;
+    if (imp.total) entry.size = imp.total;
+    entry.received = imp.received;
+    entry.uploadPct = imp.total ? imp.received / imp.total : 0;
+    renderRow(entry);
+    await new Promise((r) => setTimeout(r, 500));
+    imp = (await withRetry(entry, () => jsonFetch(`${API}/api/imports/${imp.id}`))).import;
+  }
+  if (imp.status !== 'done') throw new Permanent(imp.error || 'Falha ao baixar do Drive.');
+  entry.name = imp.file.name;
+  entry.size = imp.file.size;
+  return imp.file;
+}
+
 function upload(entry) {
-  return uploadResumable(entry)
+  return (entry.driveUrl ? importDrive(entry) : uploadResumable(entry))
     .then((f) => {
       entry.serverId = f.id;
       entry.meta = f.meta;
@@ -394,12 +445,14 @@ function upload(entry) {
       entry.note = '';
       entry.status = 'ready';
       if (entry.removed) fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' });
+      else if (entry.driveUrl) startJob(entry); // quem cola um link quer o arquivo convertido
     })
     .catch((err) => {
       if (entry.removed) return;
       entry.status = 'error';
       entry.note = '';
-      entry.error = err instanceof Permanent ? err.message : 'Não consegui enviar o arquivo.';
+      entry.error = err instanceof Permanent ? err.message
+        : entry.driveUrl ? 'Não consegui baixar do Drive. Tente de novo.' : 'Não consegui enviar o arquivo.';
     })
     .finally(() => renderRow(entry));
 }
@@ -410,6 +463,8 @@ async function removeEntry(entry) {
   entry.el?.remove();
   if (entry.serverId) {
     fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' }).catch(() => {});
+  } else if (entry.importId) {
+    fetch(`${API}/api/imports/${entry.importId}`, { method: 'DELETE' }).catch(() => {});
   } else if (entry.uploadId) {
     fetch(`${API}/api/uploads/${entry.uploadId}`, { method: 'DELETE' }).catch(() => {});
     if (entry.file) forgetUpload(fingerprint(entry.file));
@@ -504,6 +559,10 @@ function computePlan(entry) {
 }
 
 function statusFor(entry) {
+  if (entry.status === 'uploading' && entry.driveUrl) {
+    const done = entry.size ? pct(entry.uploadPct) : (entry.received ? fmtMB(entry.received) : '');
+    return { text: entry.note || `Baixando do Drive… ${done}`, bar: entry.uploadPct, cls: entry.note ? 'warn' : 'muted' };
+  }
   if (entry.status === 'uploading') {
     return { text: entry.note || `Enviando… ${pct(entry.uploadPct)}`, bar: entry.uploadPct, cls: entry.note ? 'warn' : 'muted' };
   }
@@ -756,7 +815,7 @@ function refreshSummary() {
 function metaLine(entry) {
   const m = entry.meta;
   if (!m) {
-    return [entry.name.match(/\.([^.]+)$/)?.[1]?.toUpperCase(), fmtSize(entry.size)].filter(Boolean).join(' · ');
+    return [entry.name.match(/\.([^.]+)$/)?.[1]?.toUpperCase(), entry.size ? fmtSize(entry.size) : null].filter(Boolean).join(' · ');
   }
   const parts = [
     codecName(m),
@@ -836,7 +895,7 @@ async function checkEngine() {
   try {
     const h = await api(API + '/api/health');
     el.engine.classList.add('ok');
-    el.engineText.textContent = `FFmpeg ${h.version} · processamento local`;
+    el.engineText.textContent = `FFmpeg ${h.version} · ${API ? 'servidor pronto' : 'processamento local'}`;
   } catch (err) {
     el.engine.classList.add('err');
     el.engineText.textContent = err.message || 'FFmpeg indisponível';
@@ -849,6 +908,11 @@ function init() {
   renderPanel();
   el.convert.addEventListener('click', convertAll);
   el.clearAll.addEventListener('click', clearAll);
+  el.driveForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (addDriveLinks(el.driveUrl.value)) el.driveUrl.value = '';
+    else el.driveUrl.focus();
+  });
   checkEngine();
   refreshSummary();
 }

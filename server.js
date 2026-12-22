@@ -26,8 +26,8 @@ const AUDIO_MIME = {
   webm: 'video/webm', mkv: 'video/x-matroska',
 };
 
-export function createServer({ workspace, port = 0, host = '127.0.0.1' } = {}) {
-  const store = createStore({ workspace: workspace ?? path.join(os.tmpdir(), `conversor-audio-${process.pid}`) });
+export function createServer({ workspace, port = 0, host = '127.0.0.1', driveBase } = {}) {
+  const store = createStore({ workspace: workspace ?? path.join(os.tmpdir(), `conversor-audio-${process.pid}`), driveBase });
   const sweeper = setInterval(() => store.sweep().catch(() => {}), 10 * 60 * 1000);
   sweeper.unref();
 
@@ -132,6 +132,20 @@ async function route(req, res, store) {
     if (method === 'POST' && up[2] === '/complete') return sendJson(res, 201, { file: await store.completeUpload(id) });
     if (method === 'DELETE' && !up[2]) {
       await store.abortUpload(id);
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+
+  // Link do Google Drive: o servidor baixa o arquivo; o cliente acompanha pelo id.
+  if (method === 'POST' && p === '/api/imports') {
+    const body = await readJson(req);
+    return sendJson(res, 201, { import: await store.startImport(String(body.url || '').slice(0, 2000)) });
+  }
+  const imp = /^\/api\/imports\/([0-9a-f-]{36})$/.exec(p);
+  if (imp) {
+    if (method === 'GET') return sendJson(res, 200, { import: store.getImport(imp[1]) });
+    if (method === 'DELETE') {
+      await store.cancelImport(imp[1]);
       return sendJson(res, 200, { ok: true });
     }
   }
@@ -271,7 +285,8 @@ function readJson(req) {
     });
     req.on('end', () => {
       try {
-        resolve(JSON.parse(data || '{}'));
+        const value = JSON.parse(data || '{}');
+        resolve(value && typeof value === 'object' ? value : {});
       } catch {
         reject(new HttpError(400, 'JSON inválido.'));
       }

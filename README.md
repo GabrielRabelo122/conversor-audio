@@ -2,7 +2,7 @@
 
 Conversor e compressor de áudio que roda 100% no seu computador. Usa o **FFmpeg nativo**
 para processar, transmite arquivos em disco (memória constante, mesmo com 800 MB+) e não envia
-nada para a internet.
+nada para a internet. Ele só acessa a internet para baixar um link do Google Drive que você colar.
 
 ## Recursos
 
@@ -12,6 +12,7 @@ nada para a internet.
 - Metadados extraídos: duração, taxa, codec, amostragem, canais e tamanho
 - Arrastar e soltar, conversão em lote, progresso em tempo real, cancelamento
 - Comparação A/B (original × convertido) com a mesma posição de reprodução
+- Link do Google Drive: o servidor baixa o arquivo direto e já converte (retoma se a conexão cair)
 - Downloads individuais; os originais nunca são alterados
 - Opção de manter ou remover tags e capa
 
@@ -52,6 +53,12 @@ FLAC e WAV são sem perda: não controlam tamanho. O aplicativo estima o tamanho
 
 MB é decimal (1 MB = 1 000 000 bytes), o mesmo critério de taxas de bits.
 
+## Links do Google Drive
+
+Cole o link do arquivo e clique em **Baixar e converter** (vários links: separe com espaço).
+O arquivo precisa estar como "Qualquer pessoa com o link". Links de pasta e de documentos do Google não funcionam.
+O servidor só acessa endereços do Google, montados a partir do id do arquivo.
+
 ## Testes
 
 ```bash
@@ -66,6 +73,7 @@ FFmpeg real em todos os formatos, verificando cada saída com ffprobe (`test/api
 ```
 server.js            servidor HTTP (stdlib), uploads por streaming, Range para o player
 lib/ffmpeg.js        probe de metadados, montagem de argumentos e progresso do FFmpeg
+lib/drive.js         leitura de links e download do Google Drive
 lib/store.js         arquivos temporários, fila de conversões, limpeza
 shared/planner.js    regras de codec e planejamento de bitrate (servidor e navegador)
 public/              interface (HTML, CSS e JS sem build)
