@@ -6,6 +6,9 @@ import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify, 
 import { transcribeAudio, SAMPLE_RATE } from './transcribe-core.js';
 import { createTranscriber } from './transcribe-client.js';
 import { bindDriveForm } from './drive-link.js';
+import { createMonitor } from './monitor.js';
+import { createTimeline } from './timeline.js';
+import { pcmPeaks } from '/wave.js';
 
 const $ = (id) => document.getElementById(id);
 const engine = new Engine({ onStatus: (t) => setNote(t) });
@@ -19,7 +22,7 @@ function human(err) {
   return String(err?.message || err);
 }
 function safeName(s) { return s.replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'video'; }
-function sizeText(b) { return b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB'; }
+function sizeText(b) { return (b > 1e9 ? (b / 1e9).toFixed(2) + ' GB' : (b / 1e6).toFixed(1) + ' MB').replace('.', ','); }
 function setProgress(barId, f) { const b = $(barId); b.hidden = f == null; if (f != null) b.firstElementChild.style.width = Math.round(Math.max(0, Math.min(1, f)) * 100) + '%'; }
 function revokeAll() { S.urls.forEach((u) => URL.revokeObjectURL(u)); S.urls = []; }
 function blobUrl(bytes, type) { const u = URL.createObjectURL(new Blob([bytes], { type })); S.urls.push(u); return u; }
@@ -30,18 +33,43 @@ function selectTab(cut) {
   $('tabConv').setAttribute('aria-selected', String(!cut));
   $('paneCut').hidden = !cut;
   $('paneConv').hidden = cut;
+  (cut ? monConv : monCut).pause();
   showAlert('');
 }
 $('tabCut').onclick = () => selectTab(true);
 $('tabConv').onclick = () => selectTab(false);
 
+// ------------------------------------------------------------------ monitor e linha do tempo
+const monCut = createMonitor($('monCut'), { onTime: (t) => timeline.setTime(t, !monCut.video.paused) });
+const monConv = createMonitor($('monConv'));
+const timeline = createTimeline($('timeline'), { onSeek: (t) => monCut.seek(t), onTake: (i) => showTake(i) });
+monCut.video.addEventListener('loadedmetadata', () => timeline.setDuration(monCut.video.duration));
+
+function showTake(i) {
+  const t = S.plan?.takes[i];
+  if (!t) return;
+  if (!monCut.playable) return showAlert('Este navegador não reproduz esse formato. Gere o take para assistir.');
+  monCut.playRange(t.start, t.end);
+  $('monCut').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+// Barra de espaço toca e pausa, como nos editores.
+document.addEventListener('keydown', (e) => {
+  if (e.code !== 'Space' || e.target.closest('input, button, a, summary, video, label')) return;
+  const mon = $('paneCut').hidden ? monConv : monCut;
+  if (mon.playable) { e.preventDefault(); mon.toggle(); }
+});
+
 // ------------------------------------------------------------------ escolha de arquivos
 function bindDrop(dropId, inputId, onFile) {
-  const drop = $(dropId); const input = $(inputId);
+  const input = $(inputId);
   input.addEventListener('change', () => { if (input.files[0]) onFile(input.files[0]); input.value = ''; });
+  const empty = document.querySelector(`.monitor-empty[for="${inputId}"]`); // a tela vazia também recebe arquivos
+  for (const drop of [$(dropId), empty].filter(Boolean)) {
   ['dragenter', 'dragover'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.remove('over'); }));
   drop.addEventListener('drop', (ev) => { const f = ev.dataTransfer?.files?.[0]; if (f) onFile(f); });
+  }
 }
 
 function resetResults() {
@@ -50,6 +78,7 @@ function resetResults() {
   $('syncCard').hidden = true; $('planCard').hidden = true; $('previewVideo').hidden = true; $('previewVideo').removeAttribute('src');
   $('confirmSync').checked = false; $('nudge').value = '0'; $('zipAll').hidden = true; $('takesList').replaceChildren();
   setProgress('prog', null); $('progText').textContent = '';
+  timeline.setTakes([]); timeline.setGood(null);
 }
 
 function updateAnalyze() { $('analyze').disabled = S.busy || !S.video || !!driveVideo?.busy || !!driveGood?.busy; }
@@ -59,6 +88,7 @@ let driveVideo = null; let driveGood = null; // downloads do Drive em andamento
 function setVideo(f) {
   S.video = { file: f }; resetResults(); showAlert('');
   $('videoName').textContent = f.name; $('videoMeta').textContent = sizeText(f.size);
+  timeline.load(monCut.load(f));
   $('dropVideo').classList.add('has'); updateAnalyze();
 }
 function setGood(f) {
@@ -80,7 +110,7 @@ driveGood = bindDriveForm($('driveGood'), { ...driveOpts, onFile: setGood });
 function setBusy(b) {
   S.busy = b;
   $('cancel').hidden = !b; updateAnalyze();
-  $('generate').disabled = b; $('preview').disabled = b;
+  updateGenerate(); $('preview').disabled = b;
 }
 
 $('cancel').onclick = () => { S.cancelled = true; engine.cancel(); };
@@ -120,6 +150,7 @@ $('analyze').onclick = async () => {
     const vinfo = await probeMedia(engine, S.video.file);
     if (!vinfo.hasVideo) throw new Error('Esse arquivo não tem imagem. Escolha um vídeo.');
     S.video.info = vinfo;
+    timeline.setDuration(vinfo.duration);
     let ginfo = null;
     if (S.good) {
       say('Lendo o áudio bom…', 0.05);
@@ -132,6 +163,7 @@ $('analyze').onclick = async () => {
       say('Extraindo o áudio do vídeo…', 0.1);
       vpcm = await extractPcm(engine, S.video.file, { duration: vinfo.duration, onProgress: (f) => setProgress('prog', 0.1 + 0.1 * f) });
     }
+    if (vpcm) timeline.setPeaks(pcmPeaks(vpcm));
     if (S.good) {
       if (!vpcm) throw new Error('O vídeo não tem áudio para comparar com o áudio bom.');
       say('Extraindo o áudio bom…', 0.2);
@@ -163,6 +195,7 @@ $('analyze').onclick = async () => {
     S.keyframes = keyframes;
     say('Análise concluída.', 1);
     renderSync(); renderPlan();
+    (S.sync ? $('syncCard') : $('planCard')).scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   } catch (err) {
     if (S.cancelled) { $('progText').textContent = 'Cancelado.'; setProgress('prog', null); }
     else { showAlert(human(err)); setProgress('prog', null); $('progText').textContent = ''; }
@@ -229,6 +262,8 @@ function renderSync() {
   if (r.confidence === 'baixa') notes.unshift('Não tenho certeza. Ouça a prévia com atenção antes de continuar.');
   notes.forEach((n) => { const li = document.createElement('li'); li.textContent = n; ul.append(li); });
   $('confirmRow').hidden = false;
+  // Do tempo do áudio bom para o tempo do vídeo.
+  timeline.setGood({ start: -r.offsetSec / r.rate, end: (S.good.info.duration - r.offsetSec) / r.rate, name: S.good.file.name });
   updateGenerate();
 }
 
@@ -268,9 +303,9 @@ function renderPlan() {
   const lossy = !canCopyFor(S.video.info);
   const note = lossy && p.takes.length > 1 ? ' Este formato de vídeo será recodificado nos cortes para manter a sincronia exata (mais lento).' : '';
   const speech = S.transcript && p.takes.length > 1 ? ' Os cortes foram escolhidos no fim das frases, e cada take recebeu um título e um trecho da fala.' : '';
-  $('planInfo').textContent = `${p.takes.length} ${p.takes.length === 1 ? 'take' : 'takes'}. ${modeText}${note}${speech}`;
+  $('planInfo').textContent = `${p.takes.length} ${p.takes.length === 1 ? 'take' : 'takes'}. ${note ? '' : modeText}${note.trim()}${speech}`;
   const ol = $('takesList'); ol.replaceChildren();
-  const total = S.video.info.duration;
+  timeline.setTakes(p.takes);
   p.takes.forEach((t, i) => {
     const li = document.createElement('li'); li.dataset.i = i;
     const head = document.createElement('div'); head.className = 't-head';
@@ -287,16 +322,13 @@ function renderPlan() {
     m.textContent = `${fmtClock(t.start, 1)} – ${fmtClock(t.end, 1)} · ${fmtClock(t.end - t.start, 1)}`;
     const ex = document.createElement('div'); ex.className = 't-excerpt';
     ex.textContent = t.excerpt || (S.transcript ? 'Nenhuma fala neste trecho.' : '');
-    const tl = document.createElement('div'); tl.className = 't-timeline';
-    const seg = document.createElement('span');
-    seg.style.left = (100 * t.start / total).toFixed(2) + '%';
-    seg.style.width = (100 * (t.end - t.start) / total).toFixed(2) + '%';
-    tl.append(seg);
-    const left = document.createElement('div'); left.append(head, m, ex, tl);
+    const see = document.createElement('button'); see.type = 'button'; see.className = 'play';
+    see.setAttribute('aria-label', `Ver take ${i + 1}`); see.onclick = () => showTake(i);
+    const left = document.createElement('div'); left.append(head, m, ex);
     const right = document.createElement('div'); right.className = 't-right';
     const st = document.createElement('div'); st.className = 't-state'; st.textContent = 'Aguardando';
     const bar = document.createElement('div'); bar.className = 't-bar'; bar.append(document.createElement('span'));
-    li.append(left, right, st, bar); ol.append(li);
+    li.append(see, left, right, st, bar); ol.append(li);
   });
   $('generate').textContent = S.sync ? 'Gerar com áudio sincronizado' : 'Gerar takes';
   updateGenerate();
@@ -314,7 +346,7 @@ $('generate').onclick = async () => {
       if (S.cancelled) break;
       const t = S.plan.takes[i]; const li = items[i];
       const st = li.querySelector('.t-state'); const bar = li.querySelector('.t-bar span');
-      li.classList.remove('err'); st.textContent = 'Gerando…'; bar.style.width = '0%';
+      li.classList.remove('err'); st.textContent = 'Gerando…'; bar.style.width = '0%'; timeline.setTakeState(i, 'doing');
       const inCover = !S.sync || (t.end > S.sync.coverStart && t.start < S.sync.coverEnd);
       try {
         const bytes = await exportTake(engine, S.video.file, S.good && inCover ? S.good.file : null, t, sync, {
@@ -323,13 +355,13 @@ $('generate').onclick = async () => {
         const slug = slugify(t.title || '');
         const name = `${base} - ${S.plan.takes.length > 1 ? 'take ' + String(i + 1).padStart(pad, '0') : 'sincronizado'}${slug ? ' - ' + slug : ''}.mp4`;
         S.results.push({ name, bytes });
-        bar.style.width = '100%';
+        bar.style.width = '100%'; timeline.setTakeState(i, 'done');
         st.textContent = `Pronto · ${sizeText(bytes.length)}${S.sync && !inCover ? ' · fora do áudio bom (som da câmera)' : ''}`;
         const a = document.createElement('a'); a.className = 'dl'; a.textContent = 'Baixar'; a.href = blobUrl(bytes, 'video/mp4'); a.download = name;
         const right = li.querySelector('.t-right'); right.replaceChildren(a);
       } catch (err) {
-        if (S.cancelled) break;
-        failed++; li.classList.add('err'); st.textContent = human(err).split('\n')[0];
+        if (S.cancelled) { st.textContent = 'Cancelado'; bar.style.width = '0%'; timeline.setTakeState(i, ''); break; }
+        failed++; timeline.setTakeState(i, 'err'); li.classList.add('err'); st.textContent = human(err).split('\n')[0];
         if (err instanceof EngineError && err.code === 'memory') break;
       }
     }
@@ -365,7 +397,7 @@ chips('convSpeed', [['equilibrada', 'Equilibrada (menor arquivo)'], ['rapida', '
 chips('convHeight', [[0, 'Original'], [1080, '1080p'], [720, '720p'], [480, '480p']], 'height');
 
 function setConv(f) {
-  conv.file = f; $('convName').textContent = f.name; $('convMeta').textContent = sizeText(f.size);
+  conv.file = f; monConv.load(f); $('convName').textContent = f.name; $('convMeta').textContent = sizeText(f.size);
   $('dropConv').classList.add('has'); $('convResult').replaceChildren(); $('convert').disabled = conv.busy; showAlert('');
 }
 bindDrop('dropConv', 'convInput', (f) => { driveConv.cancel(); setConv(f); });
@@ -391,7 +423,8 @@ $('convert').onclick = async () => {
     });
     const ext = CONVERT_FORMATS[conv.format].ext;
     const name = `${safeName(conv.file.name)}.${ext}`;
-    const a = document.createElement('a'); a.className = 'secondary'; a.textContent = `Baixar ${name} (${sizeText(bytes.length)})`;
+    const a = document.createElement('a'); a.className = 'secondary';
+    const label = document.createElement('span'); label.textContent = `Baixar ${name} (${sizeText(bytes.length)})`; a.append(label);
     a.href = blobUrl(bytes, ext === 'webm' ? 'video/webm' : 'video/mp4'); a.download = name;
     $('convResult').replaceChildren(a); $('convText').textContent = 'Pronto.';
   } catch (err) {

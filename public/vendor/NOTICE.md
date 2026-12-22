@@ -19,3 +19,7 @@ Esta pasta também contém `transformers/`, usado para transcrever a fala:
 
 O modelo de fala (`onnx-community/whisper-small`, Whisper da OpenAI, licença MIT) não é guardado no repositório:
 o navegador o baixa do Hugging Face na primeira vez e o mantém em cache.
+
+## Fonte
+
+- `fonts/geist.woff2` — Geist, da Vercel (SIL Open Font License 1.1). https://github.com/vercel/geist-font

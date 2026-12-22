@@ -75,6 +75,8 @@ test('baixa, retoma após queda da conexão e converte', async () => {
     assert.match(ranges[1], /^bytes=\d+-$/);
     assert.equal(imp.file.name, 'Pregação.mp3');
     assert.ok(audio.equals(fs.readFileSync(srv.store.files.get(imp.file.id).inputPath)), 'arquivo idêntico ao original');
+    const { peaks } = await (await fetch(`${base}/api/files/${imp.file.id}/peaks`)).json();
+    assert.ok(peaks.length > 300 && peaks.length <= 1200 && Math.max(...peaks) === 100 && Math.min(...peaks) >= 0, `picos: ${peaks.length}`);
     const { job } = await (await post('/api/jobs', { fileId: imp.file.id, settings: { format: 'opus', quality: 'compact' } })).json();
     const done = await waitFor(async () => {
       const j = (await (await fetch(`${base}/api/jobs/${job.id}`)).json()).job;

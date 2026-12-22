@@ -17,6 +17,7 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.webmanifest': 'application/manifest+json',
+  '.woff2': 'font/woff2',
   '.wasm': 'application/wasm',
   '.md': 'text/markdown; charset=utf-8',
 };
@@ -150,13 +151,14 @@ async function route(req, res, store) {
     }
   }
 
-  let m = /^\/api\/files\/([0-9a-f-]{36})(\/audio)?$/.exec(p);
+  let m = /^\/api\/files\/([0-9a-f-]{36})(\/audio|\/peaks)?$/.exec(p);
   if (m) {
     const id = m[1];
     if (method === 'DELETE' && !m[2]) {
       await store.removeFile(id);
       return sendJson(res, 200, { ok: true });
     }
+    if (method === 'GET' && m[2] === '/peaks') return sendJson(res, 200, { peaks: await store.getPeaks(id) });
     if (method === 'GET' && m[2]) {
       const file = store.getFile(id);
       return serveMedia(req, res, file.inputPath, file.name, false);

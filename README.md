@@ -11,7 +11,7 @@ nada para a internet. Ele só acessa a internet para baixar um link do Google Dr
 - Presets: Máxima qualidade, Equilibrado, Alta compressão e Personalizado
 - Metadados extraídos: duração, taxa, codec, amostragem, canais e tamanho
 - Arrastar e soltar, conversão em lote, progresso em tempo real, cancelamento
-- Comparação A/B (original × convertido) com a mesma posição de reprodução
+- Player com forma de onda: ouça, navegue e compare original × convertido na mesma posição
 - Link do Google Drive: o servidor baixa o arquivo direto e já converte (retoma se a conexão cair)
 - Downloads individuais; os originais nunca são alterados
 - Opção de manter ou remover tags e capa
@@ -77,7 +77,7 @@ lib/ffmpeg.js        probe de metadados, montagem de argumentos e progresso do F
 lib/drive.js         leitura de links e download do Google Drive
 lib/store.js         arquivos temporários, fila de conversões, limpeza
 shared/planner.js    regras de codec e planejamento de bitrate (servidor e navegador)
-public/              interface (HTML, CSS e JS sem build)
+public/              interface (HTML, CSS e JS sem build); wave.js desenha as formas de onda
 test/                testes unitários e de integração
 ```
 

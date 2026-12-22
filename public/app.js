@@ -1,3 +1,4 @@
+import { drawWave, artPeaks } from '/wave.js';
 import { FORMATS, QUALITIES, planFromMeta, quantizeKbps, fmtMB } from '/shared/planner.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -31,7 +32,9 @@ let uid = 0;
 let pollTimer = null;
 
 const el = {
+  work: $('#work'),
   drop: $('#drop'),
+  dropArt: $('#dropArt'),
   input: $('#fileInput'),
   driveForm: $('#driveForm'),
   driveUrl: $('#driveUrl'),
@@ -444,6 +447,7 @@ function upload(entry) {
       entry.uploadId = null;
       entry.note = '';
       entry.status = 'ready';
+      if (!entry.removed) loadPeaks(entry);
       if (entry.removed) fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' });
       else if (entry.driveUrl) startJob(entry); // quem cola um link quer o arquivo convertido
     })
@@ -459,6 +463,7 @@ function upload(entry) {
 
 async function removeEntry(entry) {
   entry.removed = true;
+  entry.el?.querySelector('audio').pause();
   files.delete(entry.localId);
   entry.el?.remove();
   if (entry.serverId) {
@@ -628,6 +633,7 @@ function renderRow(entry) {
   nameEl.textContent = entry.name;
   nameEl.title = entry.name;
   root.querySelector('.meta').textContent = metaLine(entry);
+  root.querySelector('.play').disabled = !entry.serverId || entry.status === 'error';
 
   const st = statusFor(entry);
   const statusEl = root.querySelector('.status');
@@ -652,6 +658,7 @@ function renderRow(entry) {
   }
 
   renderActions(entry);
+  drawClip(entry);
 
   const notes = notesFor(entry);
   const notesEl = root.querySelector('.notes');
@@ -674,6 +681,8 @@ function renderActions(entry) {
   const key = `${entry.status}|${entry.job?.status || ''}|${entry.compareOpen}|${entry.job?.id || ''}`;
   if (entry.actionsKey === key) return;
   entry.actionsKey = key;
+  // Nova conversão pronta: o player do "Convertido" passa a apontar para ela.
+  if (entry.job?.status === 'done' && entry.compareSrc === 'converted') setCompareSrc(entry, 'converted');
   const actions = entry.el.querySelector('.actions');
   const nodes = [];
   if (entry.job && (entry.job.status === 'queued' || entry.job.status === 'running')) {
@@ -681,7 +690,7 @@ function renderActions(entry) {
     b.addEventListener('click', () => cancelJob(entry));
     nodes.push(b);
   } else if (entry.job?.status === 'done') {
-    const listen = button('btn', entry.compareOpen ? 'Fechar comparação' : 'Comparar', {
+    const listen = button('btn', entry.compareOpen ? 'Fechar' : 'Comparar', {
       'aria-pressed': String(entry.compareOpen),
     });
     listen.addEventListener('click', () => toggleCompare(entry));
@@ -701,6 +710,7 @@ function renderActions(entry) {
 
 function bindRow(entry) {
   entry.el.querySelector('.remove').addEventListener('click', () => removeEntry(entry));
+  bindPlayer(entry);
   const compare = entry.el.querySelector('.compare');
   compare.querySelectorAll('[data-src]').forEach((b) => {
     b.addEventListener('click', () => setCompareSrc(entry, b.dataset.src));
@@ -709,23 +719,141 @@ function bindRow(entry) {
 
 function toggleCompare(entry) {
   entry.compareOpen = !entry.compareOpen;
-  if (entry.compareOpen) {
-    setCompareSrc(entry, entry.compareSrc || 'original', { silent: true });
-  } else {
-    const audio = entry.el.querySelector('audio');
-    audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
-  }
   renderRow(entry);
+}
+
+// ---------- Player e forma de onda ----------
+
+const audioOf = (entry) => entry.el.querySelector('audio');
+const lengthOf = (entry) => entry.meta?.duration || 0;
+
+function loadPeaks(entry) {
+  api(`${API}/api/files/${entry.serverId}/peaks`)
+    .then((r) => { entry.peaks = r.peaks; drawClip(entry); })
+    .catch(() => { /* sem forma de onda: o player funciona igual */ });
+}
+
+function drawClip(entry) {
+  if (!entry.el || entry.removed) return;
+  const clip = entry.el.querySelector('.clip');
+  const dur = lengthOf(entry);
+  const job = entry.job;
+  // Parte colorida = já convertida.
+  const filled = job?.status === 'done' ? 1 : (job?.status === 'running' ? job.progress || 0 : 0);
+  drawWave(clip.querySelector('canvas'), {
+    peaks: entry.peaks, filled, head: dur && entry.pos != null ? entry.pos / dur : null,
+  });
+  clip.classList.toggle('waiting', !entry.peaks && entry.status !== 'error');
+  clip.tabIndex = entry.serverId && dur ? 0 : -1;
+  clip.setAttribute('aria-valuemax', String(Math.round(dur)));
+  clip.setAttribute('aria-valuenow', String(Math.round(entry.pos || 0)));
+  clip.setAttribute('aria-valuetext', `${clock(entry.pos || 0)} de ${clock(dur)}`);
+  const c = entry.el.querySelector('.clock');
+  c.hidden = entry.pos == null || !dur;
+  c.textContent = `${clock(entry.pos || 0)} / ${clock(dur)}`;
+}
+
+function clock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor((s % 3600) / 60)).padStart(h ? 2 : 1, '0');
+  return `${h ? `${h}:` : ''}${mm}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function togglePlay(entry) {
+  const audio = audioOf(entry);
+  if (!audio.getAttribute('src')) setCompareSrc(entry, entry.compareSrc || 'original');
+  if (audio.paused) {
+    entry.playing = true;
+    audio.play().catch((err) => { if (err.name !== 'AbortError') playFailed(entry); });
+  } else {
+    entry.playing = false;
+    audio.pause();
+  }
+}
+
+function playFailed(entry) {
+  entry.playing = false;
+  if (entry.removed) return;
+  el.alert.textContent = `O navegador não consegue tocar ${entry.name}, mas a conversão funciona normalmente.`;
+  el.alert.hidden = false;
+  setTimeout(() => { el.alert.hidden = true; }, 8000);
+}
+
+function seek(entry, sec) {
+  const dur = lengthOf(entry);
+  if (!entry.serverId || !dur) return;
+  entry.pos = Math.max(0, Math.min(dur, sec));
+  const audio = audioOf(entry);
+  if (!audio.getAttribute('src')) setCompareSrc(entry, entry.compareSrc || 'original');
+  if (audio.readyState >= 1) audio.currentTime = Math.min(entry.pos, audio.duration || entry.pos);
+  drawClip(entry);
+}
+
+function bindPlayer(entry) {
+  const audio = audioOf(entry);
+  const play = entry.el.querySelector('.play');
+  const clip = entry.el.querySelector('.clip');
+  // Site em outro domínio: sem isto o isolamento de origem bloqueia o áudio do servidor.
+  if (API) audio.crossOrigin = 'anonymous';
+  play.addEventListener('click', () => togglePlay(entry));
+  const mark = (on) => {
+    play.classList.toggle('on', on);
+    play.setAttribute('aria-label', on ? 'Pausar' : 'Ouvir');
+  };
+  const tick = () => {
+    if (audio.readyState >= 1 && !entry.loading) entry.pos = audio.currentTime;
+    drawClip(entry);
+    if (!audio.paused && !entry.removed) requestAnimationFrame(tick);
+  };
+  audio.addEventListener('play', () => {
+    for (const other of files.values()) if (other !== entry && other.el) { other.playing = false; audioOf(other).pause(); }
+    mark(true);
+    tick();
+  });
+  audio.addEventListener('pause', () => mark(false));
+  audio.addEventListener('ended', () => { entry.playing = false; mark(false); });
+  audio.addEventListener('error', () => { if (audio.getAttribute('src')) playFailed(entry); });
+  // Ao trocar entre original e convertido, volta para a mesma posição.
+  audio.addEventListener('loadedmetadata', () => {
+    if (entry.pos > 0) audio.currentTime = Math.min(entry.pos, audio.duration || entry.pos);
+    entry.loading = false;
+    if (entry.playing) audio.play().catch(() => {});
+  });
+  const at = (e) => {
+    const r = clip.getBoundingClientRect();
+    return ((e.clientX - r.left) / r.width) * lengthOf(entry);
+  };
+  clip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !entry.serverId) return;
+    clip.setPointerCapture(e.pointerId);
+    seek(entry, at(e));
+  });
+  clip.addEventListener('pointermove', (e) => { if (clip.hasPointerCapture(e.pointerId)) seek(entry, at(e)); });
+  clip.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -5, ArrowRight: 5, PageDown: -30, PageUp: 30 }[e.key];
+    if (step) seek(entry, (entry.pos || 0) + step);
+    else if (e.key === 'Home') seek(entry, 0);
+    else if (e.key === ' ' || e.key === 'Enter') togglePlay(entry);
+    else return;
+    e.preventDefault();
+  });
+}
+
+function bindWaves() {
+  const art = artPeaks(260);
+  const paint = () => {
+    drawWave(el.dropArt, { peaks: art, filled: 0.42, head: 0.42, gap: 2.5 });
+    for (const entry of files.values()) drawClip(entry);
+  };
+  new ResizeObserver(paint).observe(el.work);
+  paint();
 }
 
 // Alterna entre original e convertido mantendo a posição e o estado de reprodução.
 function setCompareSrc(entry, which) {
   entry.compareSrc = which;
-  const audio = entry.el.querySelector('audio');
-  const t = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
-  const playing = !audio.paused && !audio.ended;
+  const audio = audioOf(entry);
   const url = which === 'converted' && entry.job?.status === 'done'
     ? `${API}/api/jobs/${entry.job.id}/audio`
     : `${API}/api/files/${entry.serverId}/audio`;
@@ -733,10 +861,8 @@ function setCompareSrc(entry, which) {
     b.setAttribute('aria-checked', String(b.dataset.src === entry.compareSrc));
   });
   if (audio.getAttribute('src') === url) return;
-  audio.addEventListener('loadedmetadata', function restore() {
-    if (t > 0 && Number.isFinite(audio.duration)) audio.currentTime = Math.min(t, audio.duration);
-    if (playing) audio.play().catch(() => {});
-  }, { once: true });
+  entry.loading = true;
+  audio.preload = 'metadata';
   audio.src = url;
   audio.load();
 }
@@ -784,6 +910,7 @@ function refreshSummary() {
   const uploadingCount = all.filter((e) => e.status === 'uploading').length;
 
   el.listHead.hidden = all.length === 0;
+  el.work.classList.toggle('has-files', all.length > 0);
   el.listCount.textContent = all.length === 1 ? '1 arquivo' : `${all.length} arquivos`;
 
   el.convert.disabled = ready.length === 0;
@@ -905,6 +1032,7 @@ async function checkEngine() {
 function init() {
   bindPanel();
   bindDrop();
+  bindWaves();
   renderPanel();
   el.convert.addEventListener('click', convertAll);
   el.clearAll.addEventListener('click', clearAll);
@@ -922,5 +1050,5 @@ init();
 // Site com servidor separado (ex.: Netlify + Render): os arquivos são enviados ao servidor.
 if (API) {
   const tagline = $('#tagline');
-  if (tagline) tagline.textContent = 'Converta e comprima aqui. Os arquivos são enviados ao servidor para converter e apagados em até 6 horas.';
+  if (tagline) tagline.textContent = 'Os arquivos vão para o servidor só para converter e são apagados em até 6 horas. Os originais nunca são alterados.';
 }

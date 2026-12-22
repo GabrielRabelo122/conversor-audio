@@ -3,10 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Converta vídeos, corte vídeos longos em takes e sincronize um áudio bom com o vídeo. Tudo no seu navegador.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#17181a">
+  <meta name="description" content="Corte vídeos em takes, sincronize um áudio bom e converta formatos.">
   <title>Ferramentas de Vídeo</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231F4D41'/%3E%3Cpath d='M12 9l11 7-11 7z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23232528'/%3E%3Cpath d='M8 13v6M12 9v14M20 11v10M24 14v4' stroke='%2346c793' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M16 5v22' stroke='%23ff6a3d' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="preload" href="/vendor/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/video/video.css">
 </head>
@@ -14,90 +16,63 @@
   <div class="app">
     <header class="top">
       <div class="brand">
-        <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-        <div>
-          <h1>Ferramentas de Vídeo</h1>
-          <p class="tagline">O processamento roda no seu navegador. Links do Drive passam pelo servidor só para baixar e são apagados em seguida.</p>
-        </div>
+        <svg class="mark" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><path class="wave" d="M6 13v6M11 8v16M21 10v12M26 14v4"/><path class="needle" d="M16 4v24"/></svg>
+        <h1>Ferramentas de Vídeo</h1>
       </div>
       <nav class="nav" aria-label="Ferramentas">
         <a href="/">Áudio</a>
         <a href="/video.html" aria-current="page">Vídeo</a>
       </nav>
+      <div class="engine">Processado no seu navegador</div>
     </header>
 
-    <div class="tabs" role="tablist" aria-label="Ferramenta">
-      <button type="button" role="tab" id="tabCut" aria-selected="true" aria-controls="paneCut">Cortar e sincronizar</button>
-      <button type="button" role="tab" id="tabConv" aria-selected="false" aria-controls="paneConv">Converter formato</button>
+    <div class="subbar">
+        <div class="tabs" role="tablist" aria-label="Ferramenta">
+          <button type="button" role="tab" id="tabCut" aria-selected="true" aria-controls="paneCut">Cortar e sincronizar</button>
+          <button type="button" role="tab" id="tabConv" aria-selected="false" aria-controls="paneConv">Converter formato</button>
+        </div>
+      <p class="engine-note" id="engineNote" role="status" hidden></p>
     </div>
-
     <p class="alert" id="alert" role="alert" hidden></p>
-    <p class="engine-note" id="engineNote" role="status" hidden></p>
 
-    <section id="paneCut" role="tabpanel" aria-labelledby="tabCut" class="vpane">
-      <ol class="steps" aria-label="Passos">
-        <li class="done"><span>1</span>Vídeo</li>
-        <li><span>2</span>Áudio bom <em>(opcional)</em></li>
-        <li><span>3</span>Como cortar</li>
-        <li><span>4</span>Gerar</li>
-      </ol>
+    <section id="paneCut" role="tabpanel" aria-labelledby="tabCut" class="layout vpane">
+      <div class="work">
+        <div class="monitor" id="monCut">
+          <div class="screen">
+            <label class="monitor-empty" for="videoInput">
+              <span class="frames" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+              <span class="drop-text">
+                <strong class="drop-title">Solte seu vídeo aqui</strong>
+                <span class="drop-sub">ou <span class="link-like">escolha no aparelho</span></span>
+                <span class="drop-formats">MP4, MOV, MKV, WebM e AVI</span>
+              </span>
+            </label>
+            <video playsinline preload="metadata"></video>
+            <p class="monitor-msg" hidden></p>
+          </div>
+          <div class="transport">
+            <button type="button" class="play" aria-label="Reproduzir" disabled></button>
+            <span class="timecode">00:00,0 / 00:00,0</span>
+            <input class="scrub" type="range" min="0" max="1" step="any" value="0" aria-label="Posição do vídeo" disabled>
+          </div>
+        </div>
 
-      <div class="vgrid">
-        <div class="vcard">
-          <h2>1. Vídeo</h2>
-          <label class="drop small" id="dropVideo" for="videoInput">
-            <input id="videoInput" type="file" hidden accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v">
-            <strong class="drop-title" id="videoName">Escolha o vídeo</strong>
-            <span class="drop-sub" id="videoMeta">MP4, MOV, MKV, WebM… <span class="link-like">escolher</span></span>
-          </label>
-          <form class="drive" id="driveVideo" novalidate>
-            <div class="drive-row">
-              <input type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="ou cole o link do Google Drive" aria-label="Link do Google Drive do vídeo">
-              <button type="submit" class="btn">Baixar</button>
+        <div class="timeline" id="timeline" hidden>
+          <div class="tl-head">
+            <h2>Linha do tempo</h2>
+            <label>Zoom <input class="tl-zoom" type="range" min="1" max="20" step="0.5" value="1"></label>
+          </div>
+          <div class="tl-scroll">
+            <div class="tl-inner">
+              <div class="tl-ruler"></div>
+              <div class="tl-track tl-takes-track" hidden><div class="tl-takes"></div></div>
+              <div class="tl-track tl-film-track"><div class="tl-film"></div></div>
+              <div class="tl-track tl-wave-track empty"><canvas class="tl-wave"></canvas></div>
+              <div class="tl-track tl-good-track" hidden><div class="tl-good"></div></div>
+              <div class="tl-needle"></div>
             </div>
-            <p class="hint drive-status" role="status" hidden></p>
-          </form>
+          </div>
         </div>
-        <div class="vcard">
-          <h2>2. Áudio bom <span class="opt">(opcional)</span></h2>
-          <label class="drop small" id="dropGood" for="goodInput">
-            <input id="goodInput" type="file" hidden accept="audio/*,video/*,.wav,.mp3,.m4a,.flac,.aac,.ogg,.opus">
-            <strong class="drop-title" id="goodName">Escolha o áudio da mesa</strong>
-            <span class="drop-sub" id="goodMeta">Gravação longa que contém o trecho do vídeo. <span class="link-like">escolher</span></span>
-          </label>
-          <form class="drive" id="driveGood" novalidate>
-            <div class="drive-row">
-              <input type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="ou cole o link do Google Drive" aria-label="Link do Google Drive do áudio bom">
-              <button type="submit" class="btn">Baixar</button>
-            </div>
-            <p class="hint drive-status" role="status" hidden></p>
-          </form>
-          <p class="hint">Eu acho onde o vídeo está dentro desse áudio, alinho e troco o som da câmera pelo som bom.</p>
-        </div>
-      </div>
-
-      <div class="vcard">
-        <h2>3. Como cortar</h2>
-        <div class="modes" role="radiogroup" aria-label="Como cortar">
-          <label class="mode"><input type="radio" name="cutMode" value="falas" checked><span class="mode-title">Pelas falas</span><span class="mode-desc">Cada take termina no fim de uma frase. Ideal para palestras e entrevistas. A fala é transcrita no seu navegador.</span></label>
-          <label class="mode"><input type="radio" name="cutMode" value="tempo"><span class="mode-title">Tempo fixo</span><span class="mode-desc">Takes de tamanho parecido. Mais rápido, mas pode cortar uma frase no meio.</span></label>
-          <label class="mode"><input type="radio" name="cutMode" value="pausas"><span class="mode-title">Pelas pausas</span><span class="mode-desc">Corta nos silêncios. Bom para vídeos com muita música ou ruído. Sem transcrição.</span></label>
-          <label class="mode"><input type="radio" name="cutMode" value="nenhum"><span class="mode-title">Só sincronizar</span><span class="mode-desc">Não corta. Só troca o som do vídeo pelo áudio bom.</span></label>
-        </div>
-        <div id="tempoBox" class="sub" hidden>
-          <label class="field"><span>Tamanho de cada take</span><input id="tempoSec" type="number" min="20" max="600" value="60" inputmode="numeric" aria-label="Tamanho de cada take em segundos"><span>segundos</span></label>
-        </div>
-        <details id="limitsBox" class="sub">
-          <summary>Ajustes de duração</summary>
-          <label class="field"><span>de</span><input id="minTake" type="number" min="10" max="300" value="40" inputmode="numeric" aria-label="Duração mínima do take em segundos"><span>a</span><input id="maxTake" type="number" min="20" max="600" value="90" inputmode="numeric" aria-label="Duração máxima do take em segundos"><span>segundos</span></label>
-        </details>
-        <div class="btns">
-          <button type="button" class="primary" id="analyze" disabled>Analisar</button>
-          <button type="button" class="ghost" id="cancel" hidden>Cancelar</button>
-        </div>
-        <div class="progress big" id="prog" hidden><span></span></div>
-        <p class="status" id="progText" aria-live="polite"></p>
-      </div>
 
       <div class="vcard" id="syncCard" hidden>
         <h2>Sincronização encontrada</h2>
@@ -113,7 +88,7 @@
       </div>
 
       <div class="vcard" id="planCard" hidden>
-        <h2>4. Takes planejados</h2>
+        <h2>Takes</h2>
         <p class="hint" id="planInfo"></p>
         <ol class="takes" id="takesList"></ol>
         <div class="btns">
@@ -121,42 +96,135 @@
           <button type="button" class="secondary" id="zipAll" hidden>Baixar tudo (.zip)</button>
         </div>
       </div>
-    </section>
+        <p class="fine">O processamento usa a memória do aparelho: acima de ~1 GB, prefira um computador. Links do Drive passam pelo servidor só para baixar e são apagados em seguida. Motor: FFmpeg (WebAssembly), licença GPL, <a href="/vendor/NOTICE.md" class="link-like">avisos</a>.</p>
+      </div>
 
-    <section id="paneConv" role="tabpanel" aria-labelledby="tabConv" class="vpane" hidden>
-      <div class="vcard">
-        <h2>Vídeo</h2>
-        <label class="drop small" id="dropConv" for="convInput">
-          <input id="convInput" type="file" hidden accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v">
-          <strong class="drop-title" id="convName">Escolha o vídeo</strong>
-          <span class="drop-sub" id="convMeta"><span class="link-like">escolher</span></span>
-        </label>
-          <form class="drive" id="driveConv" novalidate>
+      <aside class="inspector" aria-label="Opções de corte">
+        <div class="inspector-body">
+        <div class="group">
+          <h2>Vídeo</h2>
+          <label class="media" id="dropVideo" for="videoInput">
+            <input id="videoInput" type="file" class="vh" accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v">
+            <strong id="videoName">Escolha o vídeo</strong>
+            <span id="videoMeta">Do aparelho ou por link</span>
+          </label>
+          <form class="drive" id="driveVideo" novalidate>
             <div class="drive-row">
-              <input type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="ou cole o link do Google Drive" aria-label="Link do Google Drive do vídeo para converter">
-              <button type="submit" class="btn">Baixar e converter</button>
+              <input type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Link do Google Drive" aria-label="Link do Google Drive do vídeo">
+              <button type="submit" class="btn">Baixar</button>
             </div>
             <p class="hint drive-status" role="status" hidden></p>
           </form>
-        <h2 class="sp">Formato</h2>
-        <div class="chips" id="convFormats" role="radiogroup" aria-label="Formato de saída"></div>
-        <h2 class="sp">Qualidade</h2>
-        <div class="chips" id="convQuality" role="radiogroup" aria-label="Qualidade"></div>
-        <h2 class="sp">Velocidade</h2>
-        <div class="chips" id="convSpeed" role="radiogroup" aria-label="Velocidade"></div>
-        <h2 class="sp">Altura máxima</h2>
-        <div class="chips" id="convHeight" role="radiogroup" aria-label="Altura máxima"></div>
-        <div class="btns">
+        </div>
+        <div class="group">
+          <h2>Áudio bom <span class="opt">(opcional)</span></h2>
+          <label class="media sound" id="dropGood" for="goodInput">
+            <input id="goodInput" type="file" class="vh" accept="audio/*,video/*,.wav,.mp3,.m4a,.flac,.aac,.ogg,.opus">
+            <strong id="goodName">Escolha o áudio da mesa</strong>
+            <span id="goodMeta">Gravação que contém o trecho do vídeo</span>
+          </label>
+          <form class="drive" id="driveGood" novalidate>
+            <div class="drive-row">
+              <input type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Link do Google Drive" aria-label="Link do Google Drive do áudio bom">
+              <button type="submit" class="btn">Baixar</button>
+            </div>
+            <p class="hint drive-status" role="status" hidden></p>
+          </form>
+          <p class="hint">O sistema acha onde o vídeo está dentro desse áudio, alinha e troca o som da câmera.</p>
+        </div>
+        <div class="group">
+          <h2>Como cortar</h2>
+        <div  role="radiogroup" aria-label="Como cortar">
+          <label class="mode"><input type="radio" name="cutMode" value="falas" checked><span class="mode-title">Pelas falas</span><span class="mode-desc">Cada take termina no fim de uma frase. Ideal para palestras e entrevistas. A fala é transcrita no seu navegador.</span></label>
+          <label class="mode"><input type="radio" name="cutMode" value="tempo"><span class="mode-title">Tempo fixo</span><span class="mode-desc">Takes de tamanho parecido. Mais rápido, mas pode cortar uma frase no meio.</span></label>
+          <label class="mode"><input type="radio" name="cutMode" value="pausas"><span class="mode-title">Pelas pausas</span><span class="mode-desc">Corta nos silêncios. Bom para vídeos com muita música ou ruído. Sem transcrição.</span></label>
+          <label class="mode"><input type="radio" name="cutMode" value="nenhum"><span class="mode-title">Só sincronizar</span><span class="mode-desc">Não corta. Só troca o som do vídeo pelo áudio bom.</span></label>
+        </div>
+        <div id="tempoBox" class="sub" hidden>
+          <label class="field"><span>Tamanho de cada take</span><input id="tempoSec" type="number" min="20" max="600" value="60" inputmode="numeric" aria-label="Tamanho de cada take em segundos"><span>segundos</span></label>
+        </div>
+        <details id="limitsBox" class="sub">
+          <summary>Ajustes de duração</summary>
+          <label class="field"><span>de</span><input id="minTake" type="number" min="10" max="300" value="40" inputmode="numeric" aria-label="Duração mínima do take em segundos"><span>a</span><input id="maxTake" type="number" min="20" max="600" value="90" inputmode="numeric" aria-label="Duração máxima do take em segundos"><span>segundos</span></label>
+        </details>
+        </div>
+        </div>
+        <div class="dock">
+          <p class="status" id="progText" aria-live="polite"></p>
+          <div class="progress" id="prog" hidden><span></span></div>
+          <button type="button" class="primary" id="analyze" disabled>Analisar</button>
+          <button type="button" class="ghost" id="cancel" hidden>Cancelar</button>
+        </div>
+      </aside>
+    </section>
+
+    <section id="paneConv" role="tabpanel" aria-labelledby="tabConv" class="layout vpane" hidden>
+      <div class="work">
+        <div class="monitor" id="monConv">
+          <div class="screen">
+            <label class="monitor-empty" for="convInput">
+              <span class="frames" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+              <span class="drop-text">
+                <strong class="drop-title">Solte o vídeo para converter</strong>
+                <span class="drop-sub">ou <span class="link-like">escolha no aparelho</span></span>
+                <span class="drop-formats">MP4, MOV, MKV, WebM e AVI</span>
+              </span>
+            </label>
+            <video playsinline preload="metadata"></video>
+            <p class="monitor-msg" hidden></p>
+          </div>
+          <div class="transport">
+            <button type="button" class="play" aria-label="Reproduzir" disabled></button>
+            <span class="timecode">00:00,0 / 00:00,0</span>
+            <input class="scrub" type="range" min="0" max="1" step="any" value="0" aria-label="Posição do vídeo" disabled>
+          </div>
+        </div>
+        <div id="convResult"></div>
+        <p class="fine">O processamento usa a memória do aparelho: acima de ~1 GB, prefira um computador. Links do Drive passam pelo servidor só para baixar e são apagados em seguida. Motor: FFmpeg (WebAssembly), licença GPL, <a href="/vendor/NOTICE.md" class="link-like">avisos</a>.</p>
+      </div>
+
+      <aside class="inspector" aria-label="Opções de conversão">
+        <div class="inspector-body">
+        <div class="group">
+          <h2>Vídeo</h2>
+          <label class="media" id="dropConv" for="convInput">
+            <input id="convInput" type="file" class="vh" accept="video/*,.mp4,.mov,.mkv,.avi,.webm,.m4v">
+            <strong id="convName">Escolha o vídeo</strong>
+            <span id="convMeta">Do aparelho ou por link</span>
+          </label>
+          <form class="drive" id="driveConv" novalidate>
+            <div class="drive-row">
+              <input type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Link do Google Drive" aria-label="Link do Google Drive do vídeo para converter">
+              <button type="submit" class="btn">Converter</button>
+            </div>
+            <p class="hint drive-status" role="status" hidden></p>
+          </form>
+        </div>
+        <div class="group">
+          <h2>Formato</h2>
+          <div class="chips" id="convFormats" role="radiogroup" aria-label="Formato de saída"></div>
+        </div>
+        <div class="group">
+          <h2>Qualidade</h2>
+          <div class="chips" id="convQuality" role="radiogroup" aria-label="Qualidade"></div>
+        </div>
+        <div class="group">
+          <h2>Velocidade</h2>
+          <div class="chips" id="convSpeed" role="radiogroup" aria-label="Velocidade"></div>
+        </div>
+        <div class="group">
+          <h2>Altura máxima</h2>
+          <div class="chips" id="convHeight" role="radiogroup" aria-label="Altura máxima"></div>
+        </div>
+        </div>
+        <div class="dock">
+          <p class="status" id="convText" aria-live="polite"></p>
+          <div class="progress" id="convProg" hidden><span></span></div>
           <button type="button" class="primary" id="convert" disabled>Converter</button>
           <button type="button" class="ghost" id="convCancel" hidden>Cancelar</button>
         </div>
-        <div class="progress big" id="convProg" hidden><span></span></div>
-        <p class="status" id="convText" aria-live="polite"></p>
-        <div id="convResult"></div>
-      </div>
+      </aside>
     </section>
-
-    <p class="fine foot">O processamento usa a memória do seu aparelho. Para arquivos muito grandes (acima de ~1 GB), prefira um computador. Motor: FFmpeg (WebAssembly), licença GPL — <a href="/vendor/NOTICE.md">avisos</a>.</p>
   </div>
   <script src="/config.js"></script>
   <script type="module" src="/video/video-app.js"></script>
