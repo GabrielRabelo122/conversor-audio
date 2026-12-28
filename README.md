@@ -5,18 +5,21 @@ Ferramentas da comunicação da Igreja Presbiteriana Conviva. Duas abas:
 - **Converter áudio ou vídeo**: solte o arquivo (ou cole o link do Google Drive) e escolha o formato no pop-up.
 - **Cortar vídeo**: solte o vídeo e, se tiver, o áudio da mesa de som. O sistema encaixa o som e gera cortes para Instagram (em pé) ou YouTube (deitado), com logo e legenda.
 
-O processamento é feito no navegador, com FFmpeg em WebAssembly. O servidor (Node, sem dependências npm) entrega o site,
+O processamento é feito no navegador. O caminho rápido (`public/video/native.js`) usa os codecs e a placa de vídeo do próprio
+computador (WebCodecs, no Chrome e no Edge); se algo não for suportado, o FFmpeg em WebAssembly assume sozinho.
+`?compat` força o caminho do FFmpeg, para testes. O servidor (Node, sem dependências npm) entrega o site,
 baixa links do Drive e converte com FFmpeg nativo quando o navegador não consegue (e na saída em Opus).
 `?motor=servidor` força a conversão de áudio no servidor.
 
 ## Recursos
 
 - Áudio: MP3, WAV, M4A, FLAC, OGG, AAC e Opus; limite de tamanho (ex.: 800 MB → 45 MB), taxa exata, tags e capa
-- MP3 a partir de WAV ou FLAC é feito em vários núcleos ao mesmo tempo (`public/mp3-parts.js`)
+- MP3 é feito em vários núcleos ao mesmo tempo (`public/mp3-parts.js`)
+- O som é encaixado enquanto a pessoa ainda escolhe as opções, e dois cortes são gerados por vez
 - Vídeo: MP4, MOV, WebM, MKV ou só o som; troca de formato sem recodificar quando dá
 - Link do Drive: o navegador já recebe o arquivo enquanto o servidor ainda baixa
 - Cortes: quantidade e duração escolhidas, começo e fim em pausas da fala, enquadramento ajustável
-- Legenda: com, sem ou as duas versões; cinco letras (Montserrat é o padrão), contorno, sombra, palavra em destaque; dá para corrigir o texto e refazer
+- Legenda: com, sem ou as duas versões; seis estilos prontos, ou letra, cores, contorno, sombra, faixa e tamanho à escolha; destaque na palavra forte, na palavra falada ou em caixa; dá para corrigir o texto e refazer
 - No Instagram, logo e legenda ficam fora das faixas cobertas pelo aplicativo
 
 ## Mudar a cor ou o logo
@@ -80,7 +83,8 @@ server.js, lib/        servidor HTTP, Drive, fila e FFmpeg nativo
 shared/                regras de bitrate e argumentos do FFmpeg (servidor e navegador)
 public/app.js          aba Converter        public/ui.js      pop-up e peças comuns
 public/local-audio.js  conversão no navegador
-public/video/cut-app.js  aba Cortar         captions.js       legenda (formato ASS)
+public/video/native-worker.js  leitura, cortes e conversão com os codecs do computador
+public/video/cut-app.js  aba Cortar         captions.js       desenho da legenda
 public/video/planner-cuts.js  escolha dos trechos    sync-core.js  encaixe do áudio da mesa
 public/video/transcribe-*.js  reconhecimento de fala (Whisper, no navegador)
 ```

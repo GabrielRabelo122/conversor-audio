@@ -7,9 +7,9 @@
 
 /* Para trocar a cor do sistema, mude só estas linhas. */
 :root {
-  --bg: #12373e; --deep: #0c282e; --card: #1a474f; --line: #2f626b;
-  --ink: #fff; --soft: #b9d3d6; --go: #ffc04d; --goink: #2b1c00; --bad: #ffb4a3;
-  --audio: var(--go); --video: var(--go); --wave-idle: #6d979d; --needle: #fff;
+  --bg: #38452a; --deep: #232d19; --card: #485736; --line: #6d7e53;
+  --ink: #fff; --soft: #d2dbc0; --go: #dbe8a8; --goink: #232d19; --bad: #ffbfae;
+  --audio: var(--go); --video: var(--go); --wave-idle: #8a9a70; --needle: #fff;
   color-scheme: dark;
 }
 * { box-sizing: border-box; margin: 0; }
@@ -46,7 +46,7 @@ footer { padding: 0 24px 28px; text-align: center; color: var(--soft); font-size
 .hand.low h1 { font-size: clamp(19px, 3.5vw, 34px); }
 .hand.low > div { top: 37%; bottom: 12%; }
 .pick { cursor: pointer; background: var(--deep); color: #fff; border-radius: 99px; padding: clamp(8px, 1.4vw, 14px) clamp(16px, 2.4vw, 28px); font-weight: 600; transition: background .15s; }
-.pick:hover { background: #17454e; }
+.pick:hover { background: #38452a; }
 .pick:focus-within { outline: 3px solid var(--go); outline-offset: 2px; }
 .has-files .hand { width: min(520px, 100%); }
 .has-files .hand h1 { font-size: clamp(18px, 2.6vw, 27px); }
@@ -128,7 +128,7 @@ dialog h3 { font-size: 16px; font-weight: 600; margin: 22px 0 10px; }
 .opts button:hover { background: var(--deep); }
 .opts small { display: block; font-weight: 400; font-size: 13px; color: var(--soft); margin-top: 2px; }
 .opts [aria-pressed=true], .opts [aria-pressed=true]:hover { background: #fff; color: var(--deep); }
-.opts [aria-pressed=true] small { color: #4a5f63; }
+.opts [aria-pressed=true] small { color: #5b6a45; }
 .shape { display: block; margin: 0 auto 8px; border: 2px solid currentColor; border-radius: 4px; width: 25px; height: 42px; }
 .shape.flat { width: 66px; }
 .count { display: flex; align-items: center; gap: 18px; }
@@ -157,15 +157,12 @@ input[type=range] { flex: 1; width: 100%; min-width: 0; accent-color: var(--go);
 /* Prévia da legenda e do logo */
 .cutbody { display: grid; grid-template-columns: 290px 1fr; gap: 0 32px; align-items: start; }
 .look { position: sticky; top: 0; padding-top: 24px; }
-.screen { container-type: inline-size; position: relative; overflow: hidden; border-radius: 16px; background: linear-gradient(160deg, #35606a, #0b1f24); aspect-ratio: 9/16; }
+.screen { container-type: inline-size; position: relative; overflow: hidden; border-radius: 16px; background: linear-gradient(160deg, #6b7a52, #1a2211); aspect-ratio: 9/16; }
 .screen.flat { aspect-ratio: 16/9; }
 .screen video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .screen.flat video { object-fit: contain; background: #000; }
 .screen img { position: absolute; }
-.cap { position: absolute; left: 0; right: 0; transform: translateY(-50%); text-align: center; letter-spacing: -.01em; line-height: .97; color: #fff; white-space: pre; }
-.cap em { font-style: normal; color: #ffc04d; }
-.cap.outline { -webkit-text-stroke: .14em #141414; paint-order: stroke fill; }
-.cap.shadow { text-shadow: 0 .06em .16em rgb(0 0 0/.75); }
+.cap { position: absolute; inset: 0; width: 100%; height: 100%; }
 .look label { display: block; font-size: 14px; color: var(--soft); margin-top: 10px; }
 .f-montserrat { font-family: 'Legenda montserrat'; } .f-poppins { font-family: 'Legenda poppins'; } .f-anton { font-family: 'Legenda anton'; } .f-bebas { font-family: 'Legenda bebas'; } .f-lora { font-family: 'Legenda lora'; }
 .fonts button { font-weight: 400; font-size: 17px; padding: 12px 4px; }
@@ -223,3 +220,12 @@ dialog:focus-visible { outline: 0; }
 .dots [aria-pressed=true], .dots .on { border-color: #fff; }
 .dots .any:not(.on) { background: conic-gradient(#ff6b6b, #ffe600, #5fdc8c, #5bb8ff, #c07bff, #ff6b6b) content-box; }
 .dots .any:focus-within { outline: 3px solid var(--go); }
+.styles button { padding: 6px 6px 10px; overflow: hidden; }
+.styles canvas { width: 100%; height: auto; display: block; border-radius: 9px; background: linear-gradient(160deg, #6b7a52, #1a2211); margin-bottom: 6px; }
+.tune { margin-top: 16px; background: var(--card); border-radius: 14px; padding: 0 16px; }
+.tune summary { cursor: pointer; font-weight: 600; padding: 14px 0; }
+.tune[open] { padding-bottom: 18px; }
+.tune h3:first-of-type { margin-top: 4px; }
+.row:has(.dots) > span { white-space: nowrap; }
+.dots { gap: 0; }
+@media (max-width: 760px) { .row:has(.dots) { flex-direction: column; align-items: flex-start; gap: 8px; } .dots { justify-content: flex-start; } }

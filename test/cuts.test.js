@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { firstPhrase } from '../public/video/transcript.js';
 import { pickCuts, endOnSentence } from '../public/video/planner-cuts.js';
-import { buildCaptions, toAss, wrapLines, markStrong, layoutFor, FONTS } from '../public/video/captions.js';
+import { buildCaptions, layoutFor, markStrong, splitLines, timedWords, captionSteps, cleanLook, styleLook, edgeFor, inkOn, STYLES, DEFAULT_LOOK } from '../public/video/captions.js';
 import { buildCutArgs } from '../public/video/pipeline.js';
 
 // Fala com uma pausa a cada 5 s, exceto entre 600 e 900 s (música, sem pausas).
@@ -48,34 +48,36 @@ test('legenda em blocos curtos, sem sobrepor, com destaque', () => {
   const alone = buildCaptions(say('Nunca é tarde para voltar para casa.'), { duration: 5 }).map((c) => c.text.replace(/\*/g, ''));
   assert.deepEqual(alone, ['Nunca é tarde para', 'voltar para casa.']);
   assert.equal(markStrong('voltou para casa, Jesus.'), 'voltou para casa, *Jesus*.');
-  assert.deepEqual(wrapLines('A graça de Deus é suficiente', 17), ['A graça de Deus', 'é suficiente']);
 });
 
-test('ASS: fonte, contorno, sombra e texto da pessoa sem virar comando', () => {
-  const cap = [{ start: 0, end: 1.5, text: 'ol\u00e1 {\\\\pos(0,0)} *Deus*' }];
-  const full = toAss(cap, { look: { font: 'anton', outline: true, shadow: true } });
-  assert.ok(full.includes(FONTS.anton.family));
-  assert.equal(full.match(/^Dialogue/gm).length, 2);
-  assert.ok(!full.includes('pos(0,0)}'));
-  const clean = toAss(cap, { look: { font: 'montserrat', outline: false, shadow: false } });
-  assert.equal(clean.match(/^Dialogue/gm).length, 1);
-  assert.match(clean, /,0,1,0,0,5,/);
+test('palavras da legenda: horário, destaque e texto corrigido', () => {
+  const cap = { start: 1, end: 3, text: 'a *graça* basta', words: [{ start: 1 }, { start: 1.4 }, { start: 2.2 }] };
+  assert.deepEqual(timedWords(cap), [{ text: 'a', strong: false, start: 1 }, { text: 'graça', strong: true, start: 1.4 }, { text: 'basta', strong: false, start: 2.2 }]);
+  const fixed = timedWords({ ...cap, text: 'a *graça de Deus* basta' });
+  assert.deepEqual(fixed.map((w) => w.strong), [false, true, true, true, false]);
+  assert.ok(fixed.every((w, i) => w.start >= 1 && w.start < 3 && (!i || w.start > fixed[i - 1].start)));
+  assert.deepEqual(captionSteps([cap], { mark: 'falada' }).map((s) => [s.start, s.end]), [[1, 1.4], [1.4, 2.2], [2.2, 3]]);
+  assert.equal(captionSteps([cap], { mark: 'chave' }).length, 1);
+  assert.deepEqual(splitLines([100, 100, 100, 100], 10, 500), [[0, 4]]);
+  assert.deepEqual(splitLines([100, 100, 100, 100], 10, 300), [[0, 2], [2, 4]]);
 });
 
-test('cores da legenda: na ordem do ASS, com contorno que contrasta', () => {
-  const cap = [{ start: 0, end: 1, text: 'oi *Deus* bom' }];
-  const line = (look) => toAss(cap, { look: { font: 'lora', outline: true, shadow: false, ...look } }).split('\n').find((l) => l.startsWith('Dialogue'));
-  assert.ok(line({ color: '#6fd3ff', accent: '#ff8f7a' }).endsWith('{\\c&HFFD36F&\\3c&H141414&}oi {\\c&H7A8FFF&\\3c&H141414&}Deus{\\c&HFFD36F&\\3c&H141414&} bom'));
-  assert.ok(line({ color: '#101416' }).includes('{\\c&H161410&\\3c&HFFFFFF&}oi'));
-  assert.ok(line({ color: 'x}{\\pos(0,0)' }).includes('{\\c&HFFFFFF&'), 'valor estranho volta ao branco');
+test('aparência: valores estranhos voltam ao padrão, e o contraste é garantido', () => {
+  assert.deepEqual(cleanLook({ font: 'x', mark: '__proto__', color: 'red', accent: 5, outline: 'sim' }), DEFAULT_LOOK);
+  assert.equal(cleanLook({ color: '#ABCDEF' }).color, '#abcdef');
+  for (const k of Object.keys(STYLES)) assert.deepEqual(cleanLook(styleLook(k)), styleLook(k));
+  assert.equal(edgeFor('#101416'), '#ffffff');
+  assert.equal(inkOn('#5f7a34'), '#ffffff');
+  assert.equal(inkOn('#ffe600'), '#101416');
 });
 
-test('argumentos do corte: em pé recorta e baixa o logo; deitado respeita o tamanho da origem', () => {
-  const v = buildCutArgs({ video: 'v', start: 10, end: 40, vertical: true, frame: 0.2, info: { fps: 60, width: 1920, height: 1080 }, logo: 'l', ass: '/a.ass', out: 'o' }).join(' ');
-  assert.match(v, /scale=1080:1920.*fps=30.*overlay=W-w-59:259,ass=/);
-  const h = buildCutArgs({ video: 'v', good: 'g', sync: { offsetSec: -5, rate: 1 }, start: 0, end: 30, vertical: false, info: { width: 1280, height: 720 }, out: 'o' }).join(' ');
+test('caminho compatível: em pé recorta e baixa o logo; deitado respeita o tamanho da origem', () => {
+  const v = buildCutArgs({ video: 'v', sound: 's', start: 10, end: 40, vertical: true, frame: 0.2, info: { fps: 60, width: 1920, height: 1080 }, logo: 'l', captions: 'c', out: 'o' }).join(' ');
+  assert.match(v, /scale=1080:1920.*fps=30.*overlay=W-w-59:259\[base\];\[base\]\[3:v\]overlay=0:0/);
+  assert.match(v, /-map 1:a:0/);
+  const h = buildCutArgs({ video: 'v', start: 0, end: 30, vertical: false, info: { width: 1280, height: 720 }, out: 'o' }).join(' ');
   assert.match(h, /scale=1280:720/);
-  assert.match(h, /adelay=5000:all=1/);
+  assert.ok(!h.includes('a:0'));
 });
 
 test('o corte termina no fim da frase, e o título é a primeira frase', () => {

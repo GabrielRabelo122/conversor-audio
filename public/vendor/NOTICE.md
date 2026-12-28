@@ -10,6 +10,11 @@ Esta pasta contém o FFmpeg compilado para WebAssembly, usado para processar ví
 
 Os arquivos são distribuídos sem modificação.
 
+## Codecs do computador
+
+- `mediabunny/` — Mediabunny 1.66.8 (MPL-2.0), lê e grava MP4, MOV, WebM, MP3 e outros com o WebCodecs. Sem modificação.
+  https://github.com/Vanilagy/mediabunny
+
 ## Transcrição (Whisper no navegador)
 
 Esta pasta também contém `transformers/`, usado para transcrever a fala:

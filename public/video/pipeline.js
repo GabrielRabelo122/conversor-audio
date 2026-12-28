@@ -1,8 +1,12 @@
 // Operações de vídeo montadas sobre o Engine (FFmpeg no navegador).
 import { parseProgressTime } from './engine.js';
-import { logoSpot } from './captions.js';
+import { logoSpot, captionSteps, drawCaption, fontFamily } from './captions.js';
+import { Unsupported } from './native.js';
 
 const SR = 8000;
+let seq = 0;
+/** Nome próprio para cada arquivo temporário: há tarefas ao mesmo tempo no mesmo motor. */
+const temp = (ext) => `/t${++seq}.${ext}`;
 const COPY_CODECS = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg4']);
 
 /**
@@ -59,14 +63,14 @@ export async function probeMedia(engine, file) {
  * Áudio mono (Int16Array) de um arquivo. Padrão: 8 kHz, para a análise de sincronia.
  * sr e um trecho (start, len em s) permitem extrair só o que a transcrição precisa.
  */
-export async function extractPcm(engine, file, { duration, onProgress, sr = SR, start = 0, len = null } = {}) {
+export async function extractPcm(engine, file, { duration, onProgress, sr = SR, start = 0, len = null, channels = 1 } = {}) {
   const m = await engine.mount(file);
-  const out = '/a.pcm';
+  const out = temp('pcm');
   const span = len ?? duration;
   const seek = start > 0 ? ['-ss', String(start)] : [];
   const cut = len != null ? ['-t', String(len)] : [];
   try {
-    const r = await engine.exec(['-v', 'error', '-stats', ...seek, '-i', m.path, ...cut, '-map', '0:a:0', '-vn', '-ac', '1', '-ar', String(sr), '-f', 's16le', '-y', out], {
+    const r = await engine.exec(['-v', 'error', '-stats', ...seek, '-i', m.path, ...cut, '-map', '0:a:0', '-vn', '-ac', String(channels), '-ar', String(Math.round(sr)), '-f', 's16le', '-y', out], {
       onLine: (line) => {
         const t = parseProgressTime(line);
         if (t != null && span && onProgress) onProgress(Math.min(1, t / span));
@@ -80,22 +84,6 @@ export async function extractPcm(engine, file, { duration, onProgress, sr = SR, 
     return new Int16Array(copy.buffer);
   } finally {
     await engine.deleteFile(out);
-    await engine.unmount(m.dir);
-  }
-}
-
-/** Tempos (s) dos quadros-chave do vídeo, em ordem. */
-export async function probeKeyframes(engine, file) {
-  const m = await engine.mount(file);
-  try {
-    const { text } = await engine.probe(['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', m.path]);
-    const out = [];
-    for (const line of text.split('\n')) {
-      const [t, flags] = line.trim().split(',');
-      if (flags && flags.includes('K') && t && isFinite(Number(t))) out.push(Number(t));
-    }
-    return out.sort((a, b) => a - b);
-  } finally {
     await engine.unmount(m.dir);
   }
 }
@@ -115,6 +103,7 @@ export function runSync(srcPcm, refPcm, { onProgress } = {}) {
   });
 }
 
+const RAW = ['-f', 's16le', '-ar', '48000', '-ac', '2'];
 const f3 = (x) => (Math.round(x * 1000) / 1000).toString();
 
 /**
@@ -122,7 +111,7 @@ const f3 = (x) => (Math.round(x * 1000) / 1000).toString();
  * sync = { offsetSec, rate } liga o tempo t do vídeo ao áudio bom: t_bom = offsetSec + rate * t.
  * Entradas: 0 = vídeo, 1 = áudio bom (se houver).
  */
-export function buildTakeArgs({ video, good, start, end, reencode, sync, out, canCopyVideo = true }) {
+export function buildTakeArgs({ video, good, raw = false, start, end, reencode, sync, out, canCopyVideo = true }) {
   const dur = end - start;
   const args = ['-v', 'error', '-stats'];
   // +0,5 ms: garante cair no quadro-chave que escolhemos, não no anterior
@@ -132,7 +121,7 @@ export function buildTakeArgs({ video, good, start, end, reencode, sync, out, ca
     const rate = sync.rate || 1;
     const goodStart = sync.offsetSec + rate * start;
     const pad = goodStart < 0 ? -goodStart / rate : 0; // silêncio no começo se o áudio bom ainda não existia
-    args.push('-ss', f3(Math.max(0, goodStart)), '-t', f3(rate * (dur - pad) + 0.5), '-i', good);
+    args.push('-ss', f3(Math.max(0, goodStart)), '-t', f3(rate * (dur - pad) + 0.5), ...(raw ? RAW : []), '-i', good);
     const filters = [];
     if (Math.abs(rate - 1) > 1e-7) filters.push(`atempo=${rate.toFixed(8)}`);
     if (pad > 0.0005) filters.push(`adelay=${Math.round(pad * 1000)}:all=1`);
@@ -149,92 +138,185 @@ export function buildTakeArgs({ video, good, start, end, reencode, sync, out, ca
   return args;
 }
 
-/** Roda um take e devolve os bytes do MP4. */
-export async function exportTake(engine, videoFile, goodFile, take, sync, { onProgress, canCopyVideo = true } = {}) {
+/**
+ * Vídeo inteiro com o som da mesa, sem recodificar a imagem quando dá. Devolve um File ou Blob.
+ * O caminho rápido grava em disco; o compatível guarda tudo na memória e tem limite de tamanho.
+ */
+export async function exportWhole(native, engine, videoFile, soundFile, info, sync, { onProgress, maxMemory = 1.5e9 } = {}) {
+  const duration = info.duration;
+  if (!slow.has(videoFile) && !slow.has(soundFile)) {
+    try { return await native.whole({ file: videoFile, sound: soundFile, sync, duration }, { onProgress }); } catch (err) {
+      if (!(err instanceof Unsupported)) throw err;
+      console.info('Vídeo inteiro pelo caminho compatível:', err.message);
+    }
+  }
+  if (videoFile.size > maxMemory) throw new Error('Este vídeo é grande demais para sair inteiro neste navegador (limite de 1,5 GB aqui). Use o Chrome ou o Edge no computador, ou faça cortes.');
+  // O som vem em pedaços: um Blob grande vai para o disco, não para a memória.
+  const pieces = [];
+  const rate = sync.rate || 1;
+  for (let at = 0; at < duration; at += 300) {
+    const len = Math.min(300, duration - at);
+    pieces.push(new Blob([await listen(native, engine, soundFile, { start: sync.offsetSec + rate * at, len: len * rate, sr: 48000 / rate, channels: 2 })]));
+    onProgress?.(0.3 * Math.min(1, (at + len) / duration));
+  }
   const mv = await engine.mount(videoFile);
-  const mg = goodFile ? await engine.mount(goodFile) : null;
-  const out = '/take.mp4';
+  const mg = await engine.mount(new File(pieces, 'mesa.pcm'));
+  const out = '/inteiro.mp4';
   try {
-    const args = buildTakeArgs({ video: mv.path, good: mg?.path, start: take.start, end: take.end, reencode: take.reencode, sync: mg ? sync : null, out, canCopyVideo });
-    const dur = take.end - take.start;
-    const r = await engine.exec(args, {
-      onLine: (line) => { const t = parseProgressTime(line); if (t != null && onProgress) onProgress(Math.min(1, t / dur)); },
-    });
-    if (r.code !== 0) throw new Error('O ffmpeg não conseguiu gerar este trecho.\n' + r.log.split('\n').slice(-6).join('\n'));
-    return await engine.readFile(out);
+    const args = buildTakeArgs({ video: mv.path, good: mg.path, raw: true, start: 0, end: duration, reencode: false, sync: { offsetSec: 0, rate: 1 }, out, canCopyVideo: canCopyFor(info) });
+    const r = await engine.exec(args, { onLine: (line) => { const t = parseProgressTime(line); if (t != null) onProgress?.(0.3 + 0.7 * Math.min(1, t / duration)); } });
+    if (r.code !== 0) throw new Error('Não consegui montar o vídeo inteiro.\n' + r.log.split('\n').slice(-6).join('\n'));
+    return new Blob([await engine.readFile(out)], { type: 'video/mp4' });
   } finally {
     await engine.deleteFile(out);
-    if (mg) await engine.unmount(mg.dir);
+    await engine.unmount(mg.dir);
     await engine.unmount(mv.dir);
   }
 }
 
+/** Tamanho e taxa do corte pronto. */
+export function cutSize(vertical, info = {}) {
+  if (vertical) return { width: 1080, height: 1920, bitrate: 8e6 };
+  const small = Math.min(info.width || 0, info.height || 0) < 1000; // não estica vídeo de 720p no YouTube
+  return small ? { width: 1280, height: 720, bitrate: 5e6 } : { width: 1920, height: 1080, bitrate: 9e6 };
+}
+
+/** Junta a imagem pronta com o som, sem recodificar a imagem. */
+export const buildMuxArgs = ({ video, sound, dur, out }) => ['-v', 'error', '-i', video, ...(sound ? [...RAW, '-i', sound] : []), '-map', '0:v:0', ...(sound ? ['-map', '1:a:0', '-c:a', 'aac', '-b:a', '192k'] : []),
+  '-c:v', 'copy', '-t', f3(dur), '-movflags', '+faststart', '-y', out];
+
 /**
- * Argumentos de um corte pronto para postar: enquadra, põe o logo e a legenda, troca o som se houver áudio da mesa.
- * vertical: 1080x1920 (Instagram); senão 16:9 (YouTube). frame: 0 (esquerda) a 1 (direita).
+ * Caminho compatível (sem os codecs do computador): enquadra, põe o logo e a legenda com o FFmpeg.
+ * vertical: 1080x1920 (Instagram); senão 16:9 (YouTube). frame: 0 (esquerda) a 1 (direita). sound: PCM; captions: lista do concat.
  */
-export function buildCutArgs({ video, good, sync, start, end, vertical, frame = 0.5, info = {}, logo, ass, out }) {
+export function buildCutArgs({ video, sound, start, end, vertical, frame = 0.5, info = {}, logo, captions, out }) {
   const dur = end - start;
-  const small = !vertical && Math.min(info.width || 0, info.height || 0) < 1000; // não estica vídeo de 720p no YouTube
-  const [w, h] = vertical ? [1080, 1920] : small ? [1280, 720] : [1920, 1080];
+  const { width: w, height: h } = cutSize(vertical, info);
   const args = ['-v', 'error', '-stats', '-ss', f3(start), '-t', f3(dur + 0.2), '-i', video];
-  let audio = '0:a:0?';
-  const filters = [];
-  if (good && sync) {
-    const rate = sync.rate || 1;
-    const at = sync.offsetSec + rate * start;
-    const pad = at < 0 ? -at / rate : 0;
-    args.push('-ss', f3(Math.max(0, at)), '-t', f3(rate * (dur - pad) + 0.5), '-i', good);
-    const af = [];
-    if (Math.abs(rate - 1) > 1e-7) af.push(`atempo=${rate.toFixed(8)}`);
-    if (pad > 0.0005) af.push(`adelay=${Math.round(pad * 1000)}:all=1`);
-    af.push('apad');
-    filters.push(`[1:a:0]${af.join(',')}[som]`);
-    audio = '[som]';
-  }
-  if (logo) args.push('-i', logo);
+  let n = 0;
+  const input = (...a) => { args.push(...a); return ++n; };
+  const s = sound && input(...RAW, '-i', sound);
+  const l = logo && input('-i', logo);
+  const c = captions && input('-f', 'concat', '-safe', '0', '-i', captions);
   const v = vertical
     ? [`crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)*${f3(Math.max(0, Math.min(1, frame)))}':y='(ih-oh)/2'`, `scale=${w}:${h}`]
     : [`scale=${w}:${h}:force_original_aspect_ratio=decrease`, `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`];
   v.push('setsar=1');
   if (info.fps > 31) v.push('fps=30');
+  const filters = [];
   let chain = `[0:v:0]${v.join(',')}`;
-  if (logo) {
+  if (l) {
     const spot = logoSpot(vertical);
-    filters.push(`[${good && sync ? 2 : 1}:v]scale=${Math.round(w * spot.width)}:-1[logo]`);
+    filters.push(`[${l}:v]scale=${Math.round(w * spot.width)}:-1[logo]`);
     chain += `[quadro];[quadro][logo]overlay=W-w-${Math.round(w * spot.right)}:${Math.round(h * spot.top)}`;
   }
-  if (ass) chain += `,ass=${ass}:fontsdir=/fontes`;
+  if (c) chain += `[base];[base][${c}:v]overlay=0:0`;
   filters.push(`${chain},format=yuv420p[v]`);
-  args.push('-filter_complex', filters.join(';'), '-map', '[v]', '-map', audio, '-t', f3(dur),
-    '-c:v', 'libx264', '-preset', 'superfast', '-crf', '21', '-x264-params', 'lookahead-threads=1:sliced-threads=0',
-    '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', '-y', out);
+  args.push('-filter_complex', filters.join(';'), '-map', '[v]', ...(s ? ['-map', `${s}:a:0`, '-c:a', 'aac', '-b:a', '192k'] : []), '-t', f3(dur),
+    '-c:v', 'libx264', '-preset', 'superfast', '-crf', '21', '-x264-params', 'lookahead-threads=1:sliced-threads=0', '-movflags', '+faststart', '-y', out);
   return args;
 }
 
-/** Gera um corte e devolve os bytes do MP4. assText: legenda pronta; logo: bytes do PNG; font: bytes do TTF. */
-export async function exportCut(engine, videoFile, goodFile, cut, { onProgress, assText, logo, font, ...opts } = {}) {
-  const mv = await engine.mount(videoFile);
-  const mg = goodFile ? await engine.mount(goodFile) : null;
-  const out = '/corte.mp4';
-  try {
-    if (logo) await engine.writeFile('/logo.png', logo.slice());
-    if (assText) {
-      await engine.makeDir('/fontes');
-      await engine.writeFile('/fontes/legenda.ttf', font.slice());
-      await engine.writeFile('/legenda.ass', new TextEncoder().encode(assText));
+/** Desenha cada momento da legenda numa imagem transparente e devolve a lista para o concat do FFmpeg. */
+async function captionImages(engine, captions, { width, height, vertical, look, font, dur }) {
+  if (!('done' in font)) { font.done = new FontFace(fontFamily(look.font), font.bytes).load().then((f) => document.fonts.add(f)); }
+  await font.done;
+  const files = [];
+  const put = async (draw) => {
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    const k = width / (vertical ? 1080 : 1920);
+    ctx.scale(k, k);
+    draw?.(ctx);
+    const name = temp('png');
+    await engine.writeFile(name, new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer()));
+    files.push(name);
+    return name;
+  };
+  const blank = await put();
+  const list = ['ffconcat version 1.0'];
+  let at = 0;
+  const show = (name, until) => { if (until - at > 0.0005) { list.push(`file ${name}`, `duration ${(until - at).toFixed(3)}`); at = until; } };
+  for (const s of captionSteps(captions, look)) {
+    show(blank, s.start);
+    show(await put((ctx) => drawCaption(ctx, s.cap, s.start, { vertical, look, still: true })), s.end);
+  }
+  show(blank, dur + 1);
+  list.push(`file ${blank}`);
+  const text = temp('txt');
+  await engine.writeFile(text, new TextEncoder().encode(list.join('\n')));
+  return { list: text, files: [...files, text] };
+}
+
+const rawBytes = (pcm) => new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength).slice();
+
+/**
+ * Som de um trecho. Usa os codecs do computador e cai para o FFmpeg. O mesmo arquivo usa sempre o mesmo leitor:
+ * cada um conta o começo de um MP3 de um jeito, e misturar os dois tiraria o som do lugar.
+ */
+const slow = new WeakSet();
+export async function listen(native, engine, file, { start = 0, len, sr = SR, channels = 1, onProgress } = {}) {
+  if (!slow.has(file)) {
+    try { return await native.pcm(file, { start, len, sr, channels, onProgress }); } catch (err) {
+      if (!(err instanceof Unsupported)) throw err;
+      slow.add(file);
     }
-    const r = await engine.exec(buildCutArgs({
-      video: mv.path, good: mg?.path, start: cut.start, end: cut.end, logo: logo && '/logo.png', ass: assText && '/legenda.ass', out, ...opts,
-    }), {
-      onLine: (line) => { const t = parseProgressTime(line); if (t != null) onProgress?.(Math.min(1, t / (cut.end - cut.start))); },
-    });
-    if (r.code !== 0) throw new Error('Não consegui gerar este corte.\n' + r.log.split('\n').slice(-6).join('\n'));
-    return await engine.readFile(out);
+  }
+  const lead = Math.max(0, -start);
+  const pcm = await extractPcm(engine, file, { duration: len, start: Math.max(0, start), len: len - lead, sr, channels, onProgress });
+  const out = new Int16Array(Math.round(len * sr) * channels);
+  const at = Math.round(lead * sr) * channels;
+  out.set(pcm.subarray(0, Math.max(0, out.length - at)), at);
+  return out;
+}
+export const isSlow = (file) => slow.has(file);
+
+/**
+ * Gera um corte e devolve os bytes do MP4 de cada versão. versions: [{ captions | null }]; sound: PCM estéreo 48 kHz ou null.
+ * logo: bytes do PNG; font: { bytes }.
+ */
+export async function exportCut(native, engine, videoFile, cut, { onProgress, versions, sound, logo, font, look, vertical, frame, info }) {
+  const dur = cut.end - cut.start;
+  const size = cutSize(vertical, info);
+  const made = [];
+  const out = temp('mp4');
+  const wav = sound && temp('pcm');
+  if (sound) await engine.writeFile(wav, rawBytes(sound));
+  try {
+    try {
+      if (slow.has(videoFile)) throw new Unsupported();
+      const pics = await native.cut({ file: videoFile, start: cut.start, end: cut.end, vertical, frame, ...size, logo, font: font?.bytes, fontKey: look?.font, look, versions }, { onProgress: (f) => onProgress?.(f * 0.97) });
+      for (const p of pics) {
+        const pic = temp('mp4');
+        await engine.writeFile(pic, new Uint8Array(p));
+        const r = await engine.exec(buildMuxArgs({ video: pic, sound: wav, dur, out }));
+        await engine.deleteFile(pic);
+        if (r.code !== 0) throw new Error('Não consegui juntar o som deste corte.');
+        made.push(await engine.readFile(out));
+      }
+      return made;
+    } catch (err) {
+      if (!(err instanceof Unsupported)) throw err;
+      if (err.message) console.info('Corte pelo caminho compatível:', err.message);
+    }
+    const mv = await engine.mount(videoFile);
+    let pics = null;
+    try {
+      if (logo) await engine.writeFile('/logo.png', logo.slice());
+      for (const [i, v] of versions.entries()) {
+        pics = v.captions ? await captionImages(engine, v.captions, { ...size, vertical, look, font, dur }) : null;
+        const r = await engine.exec(buildCutArgs({ video: mv.path, sound: wav, start: cut.start, end: cut.end, vertical, frame, info, logo: logo && '/logo.png', captions: pics?.list, out }), {
+          onLine: (line) => { const t = parseProgressTime(line); if (t != null) onProgress?.(Math.min(1, (i + t / dur) / versions.length)); },
+        });
+        if (r.code !== 0) throw new Error('Não consegui gerar este corte.\n' + r.log.split('\n').slice(-6).join('\n'));
+        made.push(await engine.readFile(out));
+        for (const f of pics?.files || []) await engine.deleteFile(f);
+      }
+      return made;
+    } finally { await engine.unmount(mv.dir); }
   } finally {
+    if (wav) await engine.deleteFile(wav);
     await engine.deleteFile(out);
-    if (mg) await engine.unmount(mg.dir);
-    await engine.unmount(mv.dir);
   }
 }
 

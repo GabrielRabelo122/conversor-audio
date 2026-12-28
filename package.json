@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node server.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
-    "test:ui": "node test/e2e/ui.e2e.mjs && node test/e2e/cuts.e2e.mjs && node test/e2e/local-audio.e2e.mjs",
+    "test:ui": "node test/e2e/ui.e2e.mjs && node test/e2e/cuts.e2e.mjs && node test/e2e/cuts.e2e.mjs compat && node test/e2e/local-audio.e2e.mjs",
     "test:all": "npm test && npm run test:ui",
     "test:media": "node test/media-matrix.mjs"
   },

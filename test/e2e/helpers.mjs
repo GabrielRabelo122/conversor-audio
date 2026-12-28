@@ -57,7 +57,7 @@ export async function setup(name, driveFiles = {}) {
       await d.saveAs(path.join(ws, n));
       return d.suggestedFilename();
     },
-    until: (p, sel, re, timeout = 60000) => p.waitForFunction(([s, r]) => { const all = [...document.querySelectorAll(s)]; return all.length && all.every((e) => new RegExp(r).test(e.textContent)); }, [sel, re], { timeout }),
+    until: (p, sel, re, timeout = 60000) => p.waitForFunction(([s, r]) => { const all = [...document.querySelectorAll(s)]; return all.length && all.every((e) => new RegExp(r).test(e.textContent)); }, [sel, re], { timeout }).catch(async () => { throw new Error(`esperava ${re} em ${sel}; a tela mostra: ${(await p.locator('main:not([hidden])').innerText()).slice(0, 300)}`); }),
     fits: (p) => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
   };
   t.run = async (body) => {

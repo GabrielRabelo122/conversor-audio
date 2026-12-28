@@ -1,32 +1,32 @@
 // Aba "Cortar vídeo": recebe o vídeo (e o áudio da mesa), pergunta no pop-up e gera os cortes prontos para postar.
 import { Engine } from './engine.js';
-import { probeMedia, extractPcm, runSync, exportTake, exportCut, canCopyFor } from './pipeline.js';
+import { Native } from './native.js';
+import { probeMedia, runSync, listen, isSlow, exportCut, exportWhole } from './pipeline.js';
 import { detectPauses, pickCuts, endOnSentence } from './planner-cuts.js';
 import { firstPhrase, slugify, toVideoTimeline } from './transcript.js';
 import { transcribeAudio, SAMPLE_RATE } from './transcribe-core.js';
 import { createTranscriber } from './transcribe-client.js';
-import { buildCaptions, toAss, layoutFor, logoSpot, fontUrl, FONTS, DEFAULT_LOOK, LETTER, LINE, COLORS, isColor, edgeFor } from './captions.js';
+import { buildCaptions, drawCaption, cleanLook, styleLook, fontUrl, fontFamily, logoSpot, FONTS, MARKS, STYLES, COLORS } from './captions.js';
 import { fetchDriveFile } from './drive-link.js';
 import { makeZip } from './zip.js';
 import { h, choices, toggle, openSheet, closeSheet, refreshSheet, tickSheet, sheetView, bindHand, toast, isVideoFile, sizeText, saveUrl } from '/ui.js';
 
 const $ = (id) => document.getElementById(id);
-const STORE = 'comunicacao-conviva:cortes';
+const STORE = 'comunicacao-conviva:cortes:2';
 const LENGTHS = { curto: [15, 30, 'Até 30 s'], medio: [30, 60, '30 a 60 s'], longo: [60, 180, '1 a 3 min'] };
-const MAX_WHOLE = 1.5e9; // o vídeo pronto fica na memória do navegador
 const MAX_ZIP = 7e8;
 const CHECK_SEC = 12; // prévia para conferir o som
 
 const opts = {
-  goal: 'cortes', dest: 'instagram', n: 5, len: 'medio', caption: 'com', logo: true, frame: 0.5, ...DEFAULT_LOOK,
+  goal: 'cortes', dest: 'instagram', n: 5, len: 'medio', caption: 'com', logo: true, frame: 0.5,
   ...(() => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } })(),
 };
-if (!FONTS[opts.font]) opts.font = 'montserrat';
-for (const k of ['color', 'accent']) if (!isColor(opts[k])) opts[k] = DEFAULT_LOOK[k];
+Object.assign(opts, cleanLook(opts));
 if (!LENGTHS[opts.len]) opts.len = 'medio';
 const save = () => { try { localStorage.setItem(STORE, JSON.stringify({ ...opts, goal: 'cortes', frame: 0.5 })); } catch { /* modo privado */ } };
 
 const engine = new Engine({ onStatus: () => {} });
+const native = new Native();
 let job = null;      // { video, sound } em preparo ou prontos
 let run = null;      // geração em andamento ou terminada
 const vertical = () => opts.dest === 'instagram';
@@ -60,7 +60,8 @@ function begin(video, sound) {
   leave();
   job = { video: makeSource(video), sound: sound ? makeSource(sound) : null };
   opts.goal = 'cortes'; opts.frame = 0.5;
-  loadInfo(job);
+  const mine = job;
+  loadInfo(job).then(() => prepare(job)).then(async () => { if (opts.caption !== 'sem' && await voiceStored() && job === mine && sheetView()?.cut) openVoice(); }).catch(() => {});
   ask();
 }
 
@@ -79,6 +80,40 @@ async function loadInfo(j) {
   if (j === job && sheetView()?.cut) refreshSheet();
 }
 
+/**
+ * Escuta e encaixa o som já enquanto a pessoa escolhe as opções: quando ela manda gerar, boa parte está pronta.
+ * Pode ser chamada de novo a qualquer momento; o que já foi feito não se repete.
+ */
+function prepare(j) {
+  if (!j) return Promise.resolve();
+  const sound = j.sound;
+  if (j.prep && j.prep.sound === sound) return j.prep.done;
+  const p = { sound, a: 0, b: 0, c: 0 };
+  j.prep = p;
+  const told = () => { if (j.prep === p) j.onPrep?.(p); };
+  p.done = (async () => {
+    const f = await j.video.ready;
+    j.info ||= await probeMedia(engine, f);
+    if (!j.info.hasVideo) throw new Error('Este arquivo não tem imagem. Escolha um vídeo.');
+    const dur = j.info.duration;
+    const camera = async () => { if (j.info.hasAudio) j.pcm ||= await listen(native, engine, f, { len: dur, onProgress: (x) => { p.a = x; told(); } }); };
+    const table = async () => {
+      if (!sound) return null;
+      const file = await sound.ready;
+      const info = await probeMedia(engine, file);
+      if (!info.hasAudio) throw new Error('O arquivo do áudio da mesa não tem som.');
+      return { info, pcm: await listen(native, engine, file, { len: info.duration, onProgress: (x) => { p.b = x; told(); } }) };
+    };
+    const [, good] = await Promise.all([camera(), table()]);
+    if (!good || j.sound !== sound) return;
+    if (!j.pcm) throw new Error('O vídeo não tem som nenhum, então não consigo achar onde o áudio da mesa entra.');
+    j.sync = { ...await runSync(good.pcm, j.pcm, { onProgress: (x) => { p.c = x; told(); } }), soundDuration: good.info.duration };
+    if (j === job && sheetView()?.cut) refreshSheet();
+  })();
+  p.done.catch(() => { if (j.prep === p) j.prep = null; });
+  return p.done;
+}
+
 function onFiles(list) {
   const vids = list.filter(isVideoFile);
   const auds = list.filter((f) => !isVideoFile(f));
@@ -89,6 +124,8 @@ function onFiles(list) {
 }
 
 function leave() {
+  if (job) native.cancel();
+  closeVoice();
   dropSource(job?.video); dropSource(job?.sound);
   job = null;
   clearRun();
@@ -99,11 +136,11 @@ function leave() {
 
 let addingSound = false;
 
-function setSound(src) { dropSource(job.sound); job.sound = src && makeSource(src); job.sync = null; addingSound = false; if (!src) opts.goal = 'cortes'; refreshSheet(); }
+function setSound(src) { dropSource(job.sound); job.sound = src && makeSource(src); job.sync = null; addingSound = false; if (!src) opts.goal = 'cortes'; refreshSheet(); prepare(job).catch(() => {}); }
 
 function soundBox() {
   const s = job.sound;
-  if (s) return h('div', { class: 'som' }, h('div', {}, h('span', {}, h('b', { text: s.name }), h('small', { class: s.error ? 'err' : '', text: s.error || s.stage || 'O som da câmera sai e entra este, já sincronizado' })), h('button', { type: 'button', class: 'btn', 'data-key': 'tirar', text: 'Tirar', onclick: () => setSound(null) })));
+  if (s) return h('div', { class: 'som' }, h('div', {}, h('span', {}, h('b', { text: s.name }), h('small', { class: s.error ? 'err' : '', text: s.error || s.stage || (!job.sync ? 'Encaixando no vídeo enquanto você escolhe…' : job.sync.confidence === 'alta' ? 'Encaixado no vídeo' : 'Encaixado, mas você vai conferir um trecho') })), h('button', { type: 'button', class: 'btn', 'data-key': 'tirar', text: 'Tirar', onclick: () => setSound(null) })));
   const file = h('input', { type: 'file', class: 'vh', id: 'soundInput', accept: 'audio/*,video/*', onchange: (e) => { if (e.target.files[0]) setSound({ file: e.target.files[0] }); } });
   return h('div', { class: 'som' },
     h('div', {}, h('span', {}, h('b', { text: 'Tem o áudio da mesa de som?' }), h('small', { text: 'Ele entra no lugar do som da câmera' })),
@@ -116,7 +153,6 @@ function soundBox() {
 /** Amostra ao vivo: enquadramento, logo e legenda no lugar em que vão ficar. */
 function lookBox() {
   const v = vertical();
-  const l = layoutFor(v, opts.font);
   const video = job.video.url ? h('video', { src: job.video.url, muted: true, playsinline: true, preload: 'metadata', 'aria-hidden': 'true' }) : null;
   const wide = job.info && job.info.width / job.info.height > 9 / 16 + 0.01;
   if (video) {
@@ -126,16 +162,43 @@ function lookBox() {
   }
   const logo = opts.logo ? h('img', { src: '/brand/logo-video.png', alt: '' }) : null;
   if (logo) for (const [k, f] of Object.entries(logoSpot(v))) logo.style[k] = `${f * 100}%`;
-  const cap = opts.caption !== 'sem' ? h('div', { class: `cap f-${opts.font}${opts.outline ? ' outline' : ''}${opts.shadow ? ' shadow' : ''}` }, 'A ', h('em', { text: 'graça' }), v ? ' de Deus\né para você' : ' de Deus é para você') : null;
-  if (cap) {
-    const em = cap.querySelector('em');
-    em.style.color = opts.accent;
-    if (opts.outline) { cap.style.webkitTextStrokeColor = edgeFor(opts.color); em.style.webkitTextStrokeColor = edgeFor(opts.accent); }
-    if (opts.shadow && edgeFor(opts.color) === '#ffffff') cap.style.textShadow = '0 .06em .16em rgb(255 255 255/.75)';
-  }
-  if (cap) Object.assign(cap.style, { color: opts.color, fontSize: `${(l.em / l.w) * 100}cqw`, letterSpacing: `${LETTER}em`, lineHeight: LINE * (FONTS[opts.font].gap || 1), top: `${(l.y / l.h) * 100}%` });
+  const cap = opts.caption !== 'sem' ? captionPreview(v) : null;
   return h('div', { class: `look${v ? '' : ' flat'}` }, h('div', { class: `screen${v ? '' : ' flat'}`, id: 'preview' }, video, logo, cap),
     v && wide ? h('label', {}, 'Arraste para enquadrar quem fala', h('input', { type: 'range', id: 'frame', min: 0, max: 100, value: Math.round(opts.frame * 100), 'data-key': 'quadro', oninput: (e) => { opts.frame = e.target.value / 100; if (video) video.style.objectPosition = `${e.target.value}% 50%`; } })) : null);
+}
+
+const SAMPLE = { start: 0, end: 3, text: 'A *graça* de Deus é para você' };
+
+/** Amostra da legenda, com o mesmo desenho que vai para o vídeo. */
+function captionPreview(v) {
+  const c = h('canvas', { class: 'cap', width: v ? 540 : 960, height: v ? 960 : 540, 'data-look': JSON.stringify(cleanLook(opts)) });
+  const look = cleanLook(opts);
+  const moving = (look.mark === 'falada' || look.mark === 'caixa') && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const t0 = performance.now();
+  const draw = () => {
+    const ctx = c.getContext('2d');
+    ctx.setTransform(0.5, 0, 0, 0.5, 0, 0);
+    ctx.clearRect(0, 0, 1920, 1920);
+    drawCaption(ctx, SAMPLE, moving ? ((performance.now() - t0) / 1000) % 3 : 0.7, { vertical: v, look, still: true });
+    c.dataset.drawn = '1';
+  };
+  document.fonts.load(`20px "${fontFamily(look.font)}"`).finally(() => {
+    draw();
+    if (moving) { const id = setInterval(() => (c.isConnected ? draw() : clearInterval(id)), 120); }
+  });
+  return c;
+}
+
+/** Botão de estilo pronto, com a amostra desenhada. */
+function styleThumb(key) {
+  const c = h('canvas', { width: 300, height: 110, 'aria-hidden': 'true' });
+  const look = styleLook(key);
+  document.fonts.load(`20px "${fontFamily(look.font)}"`).finally(() => {
+    const ctx = c.getContext('2d');
+    ctx.setTransform(0.48, 0, 0, 0.48, 150 - 540 * 0.48, 55 - 1330 * 0.48);
+    drawCaption(ctx, { start: 0, end: 3, text: 'Deus é *bom*' }, 2.9, { vertical: true, look, still: true });
+  });
+  return c;
 }
 
 /** Bolinhas de cor, mais uma livre. */
@@ -150,6 +213,7 @@ function swatches(label, key, set) {
 
 function ask() {
   const set = (k, v) => { opts[k] = v; save(); refreshSheet(); };
+  let tuning = false;
   addingSound = false;
   const cutOptions = () => {
     const long = job.info?.duration;
@@ -163,10 +227,20 @@ function ask() {
       h('h2', { text: 'Com legenda?' }), choices('Legenda', [['com', 'Com legenda'], ['sem', 'Sem legenda'], ['duas', 'As duas versões']], opts.caption, (v) => set('caption', v)),
     ];
     if (opts.caption !== 'sem') {
-      const fonts = choices('Letra da legenda', Object.entries(FONTS).map(([k, f]) => [k, f.label]), opts.font, (v) => set('font', v), { cols: 5, key: 'letra' });
+      const now = JSON.stringify(cleanLook(opts));
+      const style = Object.keys(STYLES).find((k) => JSON.stringify(styleLook(k)) === now);
+      const ready = choices('Estilo da legenda', Object.entries(STYLES).map(([k, [name]]) => [k, name, null, styleThumb(k)]), style, (k) => { Object.assign(opts, styleLook(k)); save(); refreshSheet(); }, { key: 'estilo' });
+      ready.classList.add('styles');
+      const fonts = choices('Letra', Object.entries(FONTS).map(([k, f]) => [k, f.label]), opts.font, (v) => set('font', v), { cols: 5, key: 'letra' });
       fonts.classList.add('fonts');
       [...fonts.children].forEach((b, i) => b.classList.add(`f-${Object.keys(FONTS)[i]}`));
-      out.push(h('h3', { text: 'Letra da legenda' }), fonts, swatches('Cor do texto', 'color', set), swatches('Palavra em destaque', 'accent', set), toggle('Contorno nas letras', '', opts.outline, (v) => set('outline', v), 'contorno'), toggle('Sombra', '', opts.shadow, (v) => set('shadow', v), 'sombra'));
+      out.push(h('h3', { text: 'Estilo da legenda' }), ready,
+        h('details', { class: 'tune', open: tuning, ontoggle: (e) => { tuning = e.target.open; } }, h('summary', { 'data-key': 'ajustar', text: style ? 'Mudar letra, cor e destaque' : 'Do seu jeito: letra, cor e destaque' }),
+          h('h3', { text: 'O que fica em destaque?' }), choices('Destaque', Object.entries(MARKS), opts.mark, (v) => set('mark', v), { cols: 4 }),
+          swatches('Cor do texto', 'color', set), opts.mark !== 'nada' ? swatches(opts.mark === 'caixa' ? 'Cor da caixa' : 'Cor do destaque', 'accent', set) : null,
+          h('h3', { text: 'Letra' }), fonts,
+          toggle('Contorno nas letras', '', opts.outline, (v) => set('outline', v), 'contorno'), toggle('Sombra', '', opts.shadow, (v) => set('shadow', v), 'sombra'),
+          toggle('Faixa escura atrás', '', opts.band, (v) => set('band', v), 'faixa'), toggle('Tudo em maiúsculas', '', opts.upper, (v) => set('upper', v), 'maiusculas'), toggle('Letra maior', '', opts.big, (v) => set('big', v), 'maior')));
     }
     out.push(toggle('Logo da Conviva no vídeo', vertical() ? 'No alto, onde o Instagram não cobre' : 'No canto de cima, à direita', opts.logo, (v) => set('logo', v), 'logo'));
     return out;
@@ -202,7 +276,6 @@ function showWaiting() {
 function clearRun() {
   if (!run) return;
   run.stopped = true;
-  run.tr?.close();
   for (const u of run.urls) URL.revokeObjectURL(u);
   run = null;
 }
@@ -211,7 +284,9 @@ function stop() {
   if (!run?.busy) return;
   run.stopped = true;
   run.reject?.(new Error('Cancelado.'));
-  run.tr?.close();
+  closeVoice();
+  if (job) { job.prep = null; job.onPrep = null; }
+  native.cancel();
   engine.cancel();
 }
 
@@ -248,31 +323,24 @@ async function start() {
       r.onArrive = null;
     }
     alive(r);
-    showStep('Preparando', 'Lendo o vídeo…', 0.02);
-    j.info ||= await probeMedia(engine, j.video.file);
-    if (!j.info.hasVideo) throw new Error('Este arquivo não tem imagem. Escolha um vídeo.');
-    const dur = j.info.duration;
+    // Enquanto o som é encaixado, o motor de legenda já vai carregando.
+    if (r.o.caption !== 'sem' && r.o.goal !== 'inteiro' && (j.info?.hasAudio || j.sound)) openVoice();
+    const show = (p) => showStep('Preparando', p.c ? 'Encaixando o som da mesa no vídeo…' : 'Ouvindo o som…', p.sound ? p.a * 0.35 + p.b * 0.35 + p.c * 0.3 : p.a);
+    const ready = prepare(j);
+    j.onPrep = show;
+    show(j.prep || { a: 1 });
+    await Promise.race([ready, new Promise((_, no) => { r.reject = no; })]);
+    j.onPrep = null;
     alive(r);
-    if (j.info.hasAudio && !j.pcm) j.pcm = await extractPcm(engine, j.video.file, { duration: dur, onProgress: (f) => showStep('Preparando', 'Ouvindo o vídeo…', 0.05 + 0.3 * f) });
-    alive(r);
-    if (j.sound && !j.sync) {
-      if (!j.pcm) throw new Error('O vídeo não tem som nenhum, então não consigo achar onde o áudio da mesa entra.');
-      const si = await probeMedia(engine, j.sound.file);
-      if (!si.hasAudio) throw new Error('O arquivo do áudio da mesa não tem som.');
-      const good = await extractPcm(engine, j.sound.file, { duration: si.duration, onProgress: (f) => showStep('Preparando', 'Ouvindo o áudio da mesa…', 0.35 + 0.25 * f) });
-      alive(r);
-      j.sync = { ...await runSync(good, j.pcm, { onProgress: (f) => showStep('Preparando', 'Encaixando o som da mesa no vídeo…', 0.6 + 0.35 * f) }), soundDuration: si.duration };
-      alive(r);
-      if (j.sync.confidence !== 'alta') await checkSync(r, j);
-    }
+    if (j.sound && j.sync.confidence !== 'alta' && !j.sync.checked) { await checkSync(r, j); j.sync.checked = true; }
     alive(r);
     if (r.o.goal === 'inteiro' && j.sound) await makeWhole(r, j); else await makeCuts(r, j);
   } catch (err) {
     if (r !== run) return;
+    if (!r.stopped) console.warn('Geração:', err);
     if (r.cuts.length) renderCuts(); else showFailure(firstLine(err));
   } finally {
     r.busy = false;
-    r.tr?.close();
     if (r === run && r.cuts.length) renderCuts();
   }
 }
@@ -286,7 +354,8 @@ async function checkSync(r, j) {
     showStep('Conferindo o som', 'Gerando uma prévia curta…', 0.5);
     const dur = j.info.duration;
     const mid = Math.max(0, Math.min(dur - CHECK_SEC, (j.sync.coverStart + j.sync.coverEnd) / 2 - CHECK_SEC / 2));
-    const bytes = await exportTake(engine, j.video.file, j.sound.file, { start: mid, end: Math.min(dur, mid + CHECK_SEC), reencode: true }, j.sync, { canCopyVideo: false });
+    const part = { start: mid, end: Math.min(dur, mid + CHECK_SEC) };
+    const [bytes] = await exportCut(native, engine, j.video.file, part, { versions: [{ captions: null }], sound: await soundOf(j, part), vertical: false, info: { ...j.info, width: 640, height: 360 } });
     alive(r);
     url = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' })); r.urls.push(url);
   };
@@ -306,14 +375,22 @@ async function checkSync(r, j) {
 }
 
 async function makeWhole(r, j) {
-  if (j.video.size > MAX_WHOLE) throw new Error('Este vídeo é grande demais para sair inteiro por aqui (limite de 1,5 GB). Fazer cortes funciona normalmente.');
-  const bytes = await exportTake(engine, j.video.file, j.sound.file, { start: 0, end: j.info.duration, reencode: false }, j.sync, {
-    canCopyVideo: canCopyFor(j.info), onProgress: (f) => showStep('Colocando o som da mesa', `${Math.round(f * 100)}%`, f),
-  });
+  const file = await exportWhole(native, engine, j.video.file, j.sound.file, j.info, j.sync, { onProgress: (f) => showStep('Colocando o som da mesa', `${Math.round(f * 100)}%`, f) });
   alive(r);
-  const url = URL.createObjectURL(new Blob([bytes], { type: 'video/mp4' })); r.urls.push(url);
-  box(h('div', { class: 'work' }, h('h2', { text: 'Pronto, com o som da mesa' }), h('small', { text: `${clock(j.info.duration)}, ${sizeText(bytes.length)}` }), h('video', { src: url, controls: true, playsinline: true }),
+  const url = URL.createObjectURL(file); r.urls.push(url);
+  box(h('div', { class: 'work' }, h('h2', { text: 'Pronto, com o som da mesa' }), h('small', { text: `${clock(j.info.duration)}, ${sizeText(file.size)}` }), h('video', { src: url, controls: true, playsinline: true }),
     h('div', { class: 'acts' }, h('a', { class: 'btn go', href: url, download: `${baseName(j.video.name)} (som da mesa).mp4`, text: 'Baixar vídeo' }), h('button', { type: 'button', class: 'btn', text: 'Fazer cortes', onclick: () => { opts.goal = 'cortes'; ask(); } }), h('button', { type: 'button', class: 'btn', text: 'Outro vídeo', onclick: leave }))));
+}
+
+/** Som de um trecho, pronto para o vídeo: da mesa, quando ela cobre o trecho, ou da câmera. */
+function soundOf(j, c) {
+  const len = c.end - c.start;
+  const wants = { sr: 48000, channels: 2 };
+  if (j.sound && covers(j.sync, c)) {
+    const rate = j.sync.rate || 1;
+    return listen(native, engine, j.sound.file, { ...wants, start: j.sync.offsetSec + rate * c.start, len: rate * len, sr: 48000 / rate });
+  }
+  return j.info.hasAudio ? listen(native, engine, j.video.file, { ...wants, start: c.start, len }) : null;
 }
 
 const covers = (sync, c) => sync && c.end > sync.coverStart && c.start < sync.coverEnd;
@@ -339,29 +416,44 @@ async function processCuts(r, j, cuts) {
     c.heard = mine;
     mine.catch(() => {});
   }
-  for (const c of cuts) {
-    try { await c.heard; } catch (err) {
-      if (r.stopped) throw err;
-      console.warn('Legenda:', err);
-      c.note = 'Não consegui ouvir a fala deste corte. Ele saiu sem legenda.';
+  const left = [...cuts];
+  const lane = async () => {
+    for (let c = left.shift(); c; c = left.shift()) {
+      try { await c.heard; } catch (err) {
+        if (r.stopped) throw err;
+        console.warn('Legenda:', err);
+        c.note = 'Não consegui ouvir a fala deste corte. Ele saiu sem legenda.';
+      }
+      alive(r);
+      try { await render(r, j, c); } catch (err) {
+        if (r.stopped) throw err;
+        console.warn('Corte:', err);
+        c.state = 'error'; c.error = firstLine(err);
+      }
+      renderCuts();
     }
-    alive(r);
-    try { await render(r, j, c); } catch (err) {
-      if (r.stopped) throw err;
-      c.state = 'error'; c.error = firstLine(err);
-    }
-    renderCuts();
-  }
+  };
+  // Dois cortes por vez quando o computador faz a parte pesada; no caminho compatível, um só.
+  await Promise.all(Array.from({ length: isSlow(j.video.file) ? 1 : 2 }, lane));
 }
 
-async function transcriber(r) {
-  r.trReady ||= (async () => {
-    r.tr = createTranscriber({ onProgress: (f, file) => { if (/onnx/.test(file || '')) { r.model = f; renderCuts(); } } });
-    await r.tr.load();
-    r.model = null;
-    alive(r);
-  })();
-  return r.trReady;
+// O motor de legenda demora para abrir: fica aberto enquanto o mesmo vídeo estiver na tela.
+let voice = null; // { tr, ready, pct }
+
+function openVoice() {
+  if (voice) return voice;
+  const v = { pct: null };
+  v.tr = createTranscriber({ onProgress: (f, file) => { if (/onnx/.test(file || '')) { v.pct = f; if (run?.busy) renderCuts(); } } });
+  v.ready = v.tr.load().then(() => { v.pct = null; });
+  v.ready.catch(() => { if (voice === v) closeVoice(); });
+  voice = v;
+  return v;
+}
+function closeVoice() { const v = voice; voice = null; v?.tr.close(); }
+
+/** Já baixou o motor de legenda alguma vez? Só então ele é aberto antes de a pessoa mandar gerar. */
+async function voiceStored() {
+  try { return (await (await caches.open('transformers-cache')).keys()).some((k) => /onnx/.test(k.url)); } catch { return false; }
 }
 
 async function hear(r, j, c) {
@@ -378,15 +470,17 @@ async function hear(r, j, c) {
     const from = Math.max(0, offset + rate * c.start);
     const len = offset + rate * after - from;
     if (len < 0.5) return;
-    const pcm = await extractPcm(engine, src, { duration: len, start: from, len, sr: SAMPLE_RATE });
+    const pcm = await listen(native, engine, src, { start: from, len, sr: SAMPLE_RATE });
     alive(r);
-    await transcriber(r);
-    const words = await transcribeAudio(pcm, { asrPiece: (a) => r.tr.run(a), shouldStop: () => r.stopped });
+    const v = openVoice();
+    await v.ready;
+    alive(r);
+    const words = await transcribeAudio(pcm, { asrPiece: (a) => v.tr.run(a), shouldStop: () => r.stopped });
     alive(r);
     const onVideo = toVideoTimeline(words, { offsetSec: offset, rate, windowStart: from, duration: j.info.duration });
     Object.assign(c, endOnSentence(c, onVideo, { ...r.limits, limit: after }));
     c.words = onVideo.filter((w) => w.start >= c.start - 0.05 && w.start < c.end - 0.05).map((w) => ({ text: w.text, start: Math.max(0, w.start - c.start), end: w.end - c.start }));
-    c.captions = buildCaptions(c.words, { vertical: r.vertical, duration: c.end - c.start, font: r.o.font });
+    c.captions = buildCaptions(c.words, { vertical: r.vertical, duration: c.end - c.start, font: r.o.font, big: r.o.big });
     c.title = firstPhrase(c.words);
   } finally { c.hearing = false; }
 }
@@ -399,20 +493,20 @@ async function render(r, j, c) {
   const versions = [];
   if (r.o.caption !== 'sem' && c.captions?.length) versions.push('com');
   if (r.o.caption !== 'com' || !versions.length) versions.push('sem');
-  if (versions.includes('com')) r.font ||= await bytesOf(fontUrl(r.o.font));
+  if (versions.includes('com')) r.font ||= { bytes: await bytesOf(fontUrl(r.o.font)) };
   if (r.o.caption !== 'sem' && !c.captions?.length && !c.note) c.note = 'Sem fala neste trecho: saiu sem legenda.';
-  for (const [i, v] of versions.entries()) {
-    const bytes = await exportCut(engine, j.video.file, covers(j.sync, c) ? j.sound?.file : null, c, {
-      sync: j.sync, vertical: r.vertical, frame: r.o.frame, info: j.info, logo: r.logo, font: r.font,
-      assText: v === 'com' ? toAss(c.captions, { vertical: r.vertical, look: r.o }) : null,
-      onProgress: (f) => { c.pct = (i + f) / versions.length; tickCut(c); },
-    });
-    alive(r);
+  const made = await exportCut(native, engine, j.video.file, c, {
+    versions: versions.map((v) => ({ captions: v === 'com' ? c.captions : null })), sound: await soundOf(j, c),
+    vertical: r.vertical, frame: r.o.frame, info: j.info, logo: r.logo, font: r.font, look: cleanLook(r.o),
+    onProgress: (f) => { c.pct = f; tickCut(c); },
+  });
+  alive(r);
+  versions.forEach((v, i) => {
     if (c.files[v]) URL.revokeObjectURL(c.files[v].url);
-    const blob = new Blob([bytes], { type: 'video/mp4' });
+    const blob = new Blob([made[i]], { type: 'video/mp4' });
     c.files[v] = { blob, url: URL.createObjectURL(blob) };
     r.urls.push(c.files[v].url);
-  }
+  });
   c.state = 'done';
 }
 
@@ -427,12 +521,12 @@ function cutName(c, v) {
 function stateText(c) {
   if (run.stopped) return 'Cancelado';
   if (c.state === 'doing') return `Gerando… ${Math.round((c.pct || 0) * 100)}%`;
-  if (c.hearing && run.model != null) return `Baixando o motor de legenda, só na primeira vez… ${Math.round(run.model * 100)}%`;
+  if (c.hearing && voice?.pct != null) return `Baixando o motor de legenda, só na primeira vez… ${Math.round(voice.pct * 100)}%`;
   if (c.hearing) return 'Ouvindo a fala para a legenda…';
   return 'Na fila';
 }
 function tickCut(c) {
-  const e = c.el?.querySelector('.wait');
+  const e = c.el?.querySelector('.wait:not(.err)');
   if (e) { e.firstChild.textContent = stateText(c); e.querySelector('i').style.width = `${(c.pct || 0) * 100}%`; }
 }
 
@@ -495,7 +589,7 @@ async function redo(c, other) {
     Object.assign(c, next, { words: null, captions: null, title: '', note: '', error: '' });
   }
   Object.assign(c, { state: 'wait', files: {}, pct: 0 });
-  r.busy = true; r.stopped = false; r.trReady = null; r.tr = null;
+  r.busy = true; r.stopped = false;
   renderCuts();
   try {
     if (other) await processCuts(r, j, [c]); else await render(r, j, c);
@@ -503,7 +597,7 @@ async function redo(c, other) {
     if (r !== run) return;
     c.state = 'error'; c.error = r.stopped ? 'Cancelado' : firstLine(err);
   } finally {
-    r.busy = false; r.tr?.close();
+    r.busy = false;
     if (r === run) renderCuts();
   }
 }

@@ -16,7 +16,6 @@ const local = createLocalAudio({ onStatus: () => {} });
 
 const STORE_KEY = 'comunicacao-conviva:v1';
 const MAX_UPLOAD = 4 * 1024 ** 3;
-const MAX_VIDEO = 1.5e9; // o vídeo pronto fica na memória do navegador
 const UPLOAD_CONCURRENCY = 2;
 const VIDEO_FORMATS = { mp4: 'MP4', mov: 'MOV', som: 'Só o som', webm: 'WebM', mkv: 'MKV' };
 
@@ -512,13 +511,10 @@ async function startLocalJob(entry, want, plan) {
   entry.error = null;
   renderRow(entry);
   try {
-    if (want.video && entry.file.size > MAX_VIDEO) throw new Error('Este vídeo é grande demais para converter aqui (limite de 1,5 GB). Se quiser só o som, escolha “Só o som”.');
     const info = entry.meta.video;
     const blob = await local.convert({
       file: entry.file, plan, meta: entry.meta, duration: entry.meta.duration,
       video: want.video && { info, format: want.video, height: want.height, quality: info.vcodec === 'h264' && !want.height ? 'original' : 'alta', speed: 'equilibrada' },
-      needPeaks: () => !entry.peaks,
-      onPeaks: (p) => { entry.peaks = p; },
       onUpdate: ({ outSeconds, speed }) => {
         job.status = 'running';
         job.progress = Math.min(1, outSeconds / (job.durationSec || Infinity));
@@ -712,7 +708,7 @@ const canPlay = (entry) => entry.status === 'ready' && !!originalUrl(entry) && e
 
 function loadPeaks(entry) {
   if (entry.localUrl) {
-    local.requestPeaks(entry.file, (p) => { entry.peaks = p; drawClip(entry); });
+    local.requestPeaks(entry.file, entry.meta.duration, (p) => { entry.peaks = p; drawClip(entry); });
     return;
   }
   api(`${API}/api/files/${entry.serverId}/peaks`)

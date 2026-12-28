@@ -3,12 +3,13 @@
 const FRAME = 1152; // amostras por quadro (MPEG-1 camada 3)
 const LEAD = 12;
 
-/** Quantos pedaços usar, ou 0 se não vale a pena ou não é seguro (origem sem busca exata). */
+/** Em quantos pedaços dividir e quantos motores usar, ou null se não vale a pena ou não é seguro. */
 export function canSplit(plan, meta, cores) {
-  const exact = /^pcm_|^flac$/.test(meta?.codec || '');
-  if (plan.format !== 'mp3' || !exact || meta.video || meta.duration < 90) return 0;
-  if (![44100, 48000].includes(plan.sampleRate) || meta.sampleRate !== plan.sampleRate) return 0;
-  return cores >= 4 ? Math.min(4, cores - 1) : 0;
+  if (plan.format !== 'mp3' || !/^pcm_|^(flac|aac|mp3|opus|vorbis)$/.test(meta?.codec || '') || meta.duration < 60 || meta.channels > 2) return null;
+  if (![44100, 48000].includes(plan.sampleRate) || meta.sampleRate !== plan.sampleRate || cores < 2) return null;
+  const engines = Math.max(2, Math.min(4, cores - 1));
+  // Pedaços de até 2 minutos: pouca memória, mesmo num áudio de várias horas.
+  return { engines, count: Math.max(engines, Math.ceil(meta.duration / 120)) };
 }
 
 export function planParts(duration, sampleRate, count) {
@@ -21,10 +22,9 @@ export function planParts(duration, sampleRate, count) {
   });
 }
 
-export function partArgs(plan, part, input, out) {
+export function partArgs(plan, input, out) {
   return [
-    ...(part.start ? ['-ss', part.start.toFixed(6)] : []), ...(part.length ? ['-t', part.length.toFixed(6)] : []),
-    '-i', input, '-map', '0:a:0', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', `${plan.bitrateKbps}k`,
+    '-f', 's16le', '-ar', String(plan.sampleRate), '-ac', String(plan.channels), '-i', input, '-map', '0:a:0', '-map_metadata', '-1', '-c:a', 'libmp3lame', '-b:a', `${plan.bitrateKbps}k`,
     '-reservoir', '0', // cada quadro independente: dá para emendar
     '-ac', String(plan.channels), '-ar', String(plan.sampleRate), '-id3v2_version', '0', '-write_xing', '0', '-f', 'mp3', out,
   ];

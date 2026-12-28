@@ -105,7 +105,7 @@ await t.run(async () => {
   await m.setInputFiles('#fileInput', path.join(FIX, 'src.wav'));
   await m.waitForTimeout(600);
   const box = await m.locator('#sheet').boundingBox();
-  check('celular: pop-up sobe de baixo, com o botão à vista', Math.abs(box.y + box.height - 760) < 2 && await m.locator('#sheetGo').boundingBox().then((b) => b.y + b.height <= 760));
+  check('celular: pop-up sobe de baixo, com o botão à vista', Math.abs(box.y + box.height - 760) < 2 && await m.evaluate(() => document.querySelector('#sheetGo').getBoundingClientRect().bottom <= 760));
   await t.shot(m, 'cel-1');
   await m.click('#sheetGo');
   await until(m, '.file .status', '^Pronto');
