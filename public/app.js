@@ -1,4 +1,7 @@
 import { drawWave, artPeaks } from '/wave.js';
+import { createLocalAudio, LocalUnavailable } from '/local-audio.js';
+import { fetchDriveFile } from '/video/drive-link.js';
+import { outputName, MediaError } from '/shared/media.js';
 import { FORMATS, QUALITIES, planFromMeta, quantizeKbps, fmtMB } from '/shared/planner.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -6,6 +9,14 @@ const $ = (sel) => document.querySelector(sel);
 const API = (window.APP_CONFIG && window.APP_CONFIG.apiBase) || '';
 const nf = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
 const nfInt = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
+
+// No site hospedado, a conversão roda no navegador de quem usa (o servidor é pequeno e fica de reserva).
+// No próprio computador, o FFmpeg nativo do servidor local é mais rápido.
+const engineChoice = new URLSearchParams(location.search).get('motor');
+const onThisMachine = !API && /^(localhost|127\.|\[::1\])/.test(location.hostname);
+let useLocal = window.crossOriginIsolated && (engineChoice ? engineChoice === 'navegador' : !onThisMachine);
+const local = createLocalAudio({ onStatus: (t) => { engineStatus = t; showEngine(); } });
+let engineStatus = '';
 
 const STORE_KEY = 'conversor-audio:v1';
 const FORMAT_ORDER = ['mp3', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'wav'];
@@ -42,6 +53,7 @@ const el = {
   listHead: $('#listHead'),
   listCount: $('#listCount'),
   clearAll: $('#clearAll'),
+  saveAll: $('#saveAll'),
   alert: $('#alert'),
   formats: $('#formats'),
   qualities: $('#qualities'),
@@ -439,16 +451,59 @@ async function importDrive(entry) {
   return imp.file;
 }
 
+// Prepara o arquivo no navegador: traz do Drive, se for link, e lê os metadados.
+async function prepareLocal(entry) {
+  if (!entry.file) {
+    entry.abort = new AbortController();
+    try {
+      entry.file = await fetchDriveFile(entry.driveUrl, {
+        signal: entry.abort.signal,
+        onProgress: (text, f, name) => {
+          entry.stage = text;
+          entry.uploadPct = f || 0;
+          if (name) entry.name = name;
+          renderRow(entry);
+        },
+      });
+    } catch (err) {
+      throw new Permanent(err.message);
+    }
+    entry.name = entry.file.name;
+    entry.size = entry.file.size;
+  }
+  entry.stage = 'Lendo o arquivo…';
+  renderRow(entry);
+  let meta;
+  try {
+    meta = await local.describe(entry.file);
+  } catch (err) {
+    if (err instanceof MediaError) throw new Permanent(err.message);
+    useLocal = false; // o motor não abriu neste aparelho: segue pelo servidor
+    showEngine();
+    return sendToServer(entry);
+  }
+  entry.meta = meta;
+  entry.localUrl = URL.createObjectURL(entry.file);
+  return { id: null, meta };
+}
+
+function sendToServer(entry) {
+  entry.stage = null;
+  entry.uploadPct = 0;
+  return entry.file ? uploadResumable(entry) : importDrive(entry);
+}
+
 function upload(entry) {
-  return (entry.driveUrl ? importDrive(entry) : uploadResumable(entry))
+  return (useLocal ? prepareLocal(entry) : sendToServer(entry))
     .then((f) => {
       entry.serverId = f.id;
       entry.meta = f.meta;
       entry.uploadId = null;
+      entry.stage = null;
       entry.note = '';
       entry.status = 'ready';
       if (!entry.removed) loadPeaks(entry);
-      if (entry.removed) fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' });
+      if (entry.removed) { if (entry.serverId) fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' }); }
       else if (entry.driveUrl) startJob(entry); // quem cola um link quer o arquivo convertido
     })
     .catch((err) => {
@@ -461,11 +516,21 @@ function upload(entry) {
     .finally(() => renderRow(entry));
 }
 
+function retryEntry(entry) {
+  Object.assign(entry, { status: 'uploading', error: null, uploadPct: 0, stage: null, job: null, importId: null });
+  uploadQueue.push(entry);
+  renderRow(entry);
+  pumpUploads();
+}
+
 async function removeEntry(entry) {
   entry.removed = true;
   entry.el?.querySelector('audio').pause();
   files.delete(entry.localId);
   entry.el?.remove();
+  entry.abort?.abort();
+  if (entry.file) local.cancel(entry.file);
+  for (const u of [entry.localUrl, entry.job?.url]) if (u) URL.revokeObjectURL(u);
   if (entry.serverId) {
     fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' }).catch(() => {});
   } else if (entry.importId) {
@@ -488,13 +553,70 @@ function isActive(entry) {
 }
 
 function canConvert(entry) {
-  return entry.status === 'ready' && !isActive(entry);
+  if (entry.status !== 'ready' || isActive(entry)) return false;
+  // Já convertido com estas mesmas opções: não refaz.
+  return !(entry.job?.status === 'done' && entry.job.settingsKey === JSON.stringify(apiSettings()));
 }
 
-async function startJob(entry) {
+/** Endereço do áudio original para ouvir. */
+const originalUrl = (entry) => entry.localUrl || (entry.serverId ? `${API}/api/files/${entry.serverId}/audio` : null);
+
+async function startLocalJob(entry, plan, settingsNow, settingsKey) {
+  const job = {
+    id: `local-${++uid}`, local: true, settingsKey, status: 'queued', progress: 0, speed: null, error: null, plan,
+    outputName: outputName(entry.name, plan.ext, settingsNow), outputSize: null, durationSec: entry.meta.duration,
+  };
+  if (entry.job?.url) URL.revokeObjectURL(entry.job.url);
+  entry.job = job;
+  entry.error = null;
+  renderRow(entry);
   try {
-    const res = await api(API + '/api/jobs', { method: 'POST', body: { fileId: entry.serverId, settings: apiSettings() } });
-    entry.job = res.job;
+    const blob = await local.convert({
+      file: entry.file, plan,
+      needPeaks: () => !entry.peaks,
+      onPeaks: (p) => { entry.peaks = p; },
+      onUpdate: ({ outSeconds, speed }) => {
+        job.status = 'running';
+        job.progress = Math.min(1, outSeconds / (job.durationSec || Infinity));
+        job.speed = speed;
+        renderRow(entry);
+      },
+    });
+    if (entry.removed) return;
+    Object.assign(job, { status: 'done', progress: 1, outputSize: blob.size, url: URL.createObjectURL(blob) });
+    renderRow(entry);
+  } catch (err) {
+    if (entry.removed) return;
+    if (err instanceof LocalUnavailable) return startServerJob(entry, settingsNow, settingsKey);
+    job.status = err.name === 'AbortError' ? 'cancelled' : 'error';
+    job.error = err.message;
+    renderRow(entry);
+  }
+}
+
+function startJob(entry) {
+  const settingsNow = apiSettings();
+  const settingsKey = JSON.stringify(settingsNow);
+  let plan = null;
+  try { plan = planFromMeta(entry.meta, settingsNow); } catch { /* o servidor explica o erro */ }
+  if (useLocal && entry.localUrl && plan && local.supports(plan)) return startLocalJob(entry, plan, settingsNow, settingsKey);
+  return startServerJob(entry, settingsNow, settingsKey);
+}
+
+async function startServerJob(entry, settingsNow, settingsKey) {
+  if (entry.job?.url) URL.revokeObjectURL(entry.job.url);
+  entry.job = null;
+  try {
+    if (!entry.serverId) {
+      // O arquivo só está no navegador: envia agora.
+      entry.status = 'uploading';
+      entry.serverId = (await sendToServer(entry)).id;
+      entry.uploadId = null;
+      entry.status = 'ready';
+      if (entry.removed) { fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' }).catch(() => {}); return; }
+    }
+    const res = await api(API + '/api/jobs', { method: 'POST', body: { fileId: entry.serverId, settings: settingsNow } });
+    entry.job = { ...res.job, settingsKey };
     entry.error = null;
   } catch (err) {
     entry.job = null;
@@ -516,7 +638,7 @@ function ensurePolling() {
 }
 
 async function pollJobs() {
-  const active = [...files.values()].filter(isActive);
+  const active = [...files.values()].filter((e) => isActive(e) && !e.job.local);
   if (!active.length) {
     clearInterval(pollTimer);
     pollTimer = null;
@@ -525,7 +647,7 @@ async function pollJobs() {
   await Promise.all(active.map(async (entry) => {
     try {
       const res = await api(`${API}/api/jobs/${entry.job.id}`);
-      entry.job = res.job;
+      entry.job = { ...res.job, settingsKey: entry.job.settingsKey };
     } catch (err) {
       entry.job = { ...entry.job, status: 'error', error: err.message };
     }
@@ -536,6 +658,7 @@ async function pollJobs() {
 
 async function cancelJob(entry) {
   if (!entry.job) return;
+  if (entry.job.local) return local.cancel(entry.file);
   await fetch(`${API}/api/jobs/${entry.job.id}`, { method: 'DELETE' }).catch(() => {});
   pollJobs();
 }
@@ -564,6 +687,7 @@ function computePlan(entry) {
 }
 
 function statusFor(entry) {
+  if (entry.status === 'uploading' && entry.stage) return { text: entry.stage, bar: entry.uploadPct, cls: 'muted' };
   if (entry.status === 'uploading' && entry.driveUrl) {
     const done = entry.size ? pct(entry.uploadPct) : (entry.received ? fmtMB(entry.received) : '');
     return { text: entry.note || `Baixando do Drive… ${done}`, bar: entry.uploadPct, cls: entry.note ? 'warn' : 'muted' };
@@ -633,7 +757,7 @@ function renderRow(entry) {
   nameEl.textContent = entry.name;
   nameEl.title = entry.name;
   root.querySelector('.meta').textContent = metaLine(entry);
-  root.querySelector('.play').disabled = !entry.serverId || entry.status === 'error';
+  root.querySelector('.play').disabled = !originalUrl(entry) || entry.status === 'error';
 
   const st = statusFor(entry);
   const statusEl = root.querySelector('.status');
@@ -685,7 +809,11 @@ function renderActions(entry) {
   if (entry.job?.status === 'done' && entry.compareSrc === 'converted') setCompareSrc(entry, 'converted');
   const actions = entry.el.querySelector('.actions');
   const nodes = [];
-  if (entry.job && (entry.job.status === 'queued' || entry.job.status === 'running')) {
+  if (entry.status === 'error' && (entry.driveUrl || entry.file) && entry.size <= MAX_UPLOAD) {
+    const b = button('btn', 'Tentar de novo');
+    b.addEventListener('click', () => retryEntry(entry));
+    nodes.push(b);
+  } else if (entry.job && (entry.job.status === 'queued' || entry.job.status === 'running')) {
     const b = button('btn', 'Cancelar');
     b.addEventListener('click', () => cancelJob(entry));
     nodes.push(b);
@@ -696,7 +824,7 @@ function renderActions(entry) {
     listen.addEventListener('click', () => toggleCompare(entry));
     const a = document.createElement('a');
     a.className = 'btn solid';
-    a.href = `${API}/api/jobs/${entry.job.id}/download`;
+    a.href = entry.job.url || `${API}/api/jobs/${entry.job.id}/download`;
     a.setAttribute('download', entry.job.outputName);
     a.textContent = 'Baixar';
     nodes.push(listen, a);
@@ -728,6 +856,10 @@ const audioOf = (entry) => entry.el.querySelector('audio');
 const lengthOf = (entry) => entry.meta?.duration || 0;
 
 function loadPeaks(entry) {
+  if (entry.localUrl) {
+    local.requestPeaks(entry.file, (p) => { entry.peaks = p; drawClip(entry); });
+    return;
+  }
   api(`${API}/api/files/${entry.serverId}/peaks`)
     .then((r) => { entry.peaks = r.peaks; drawClip(entry); })
     .catch(() => { /* sem forma de onda: o player funciona igual */ });
@@ -744,7 +876,7 @@ function drawClip(entry) {
     peaks: entry.peaks, filled, head: dur && entry.pos != null ? entry.pos / dur : null,
   });
   clip.classList.toggle('waiting', !entry.peaks && entry.status !== 'error');
-  clip.tabIndex = entry.serverId && dur ? 0 : -1;
+  clip.tabIndex = originalUrl(entry) && dur ? 0 : -1;
   clip.setAttribute('aria-valuemax', String(Math.round(dur)));
   clip.setAttribute('aria-valuenow', String(Math.round(entry.pos || 0)));
   clip.setAttribute('aria-valuetext', `${clock(entry.pos || 0)} de ${clock(dur)}`);
@@ -782,7 +914,7 @@ function playFailed(entry) {
 
 function seek(entry, sec) {
   const dur = lengthOf(entry);
-  if (!entry.serverId || !dur) return;
+  if (!originalUrl(entry) || !dur) return;
   entry.pos = Math.max(0, Math.min(dur, sec));
   const audio = audioOf(entry);
   if (!audio.getAttribute('src')) setCompareSrc(entry, entry.compareSrc || 'original');
@@ -825,7 +957,7 @@ function bindPlayer(entry) {
     return ((e.clientX - r.left) / r.width) * lengthOf(entry);
   };
   clip.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || !entry.serverId) return;
+    if (e.button !== 0 || !originalUrl(entry)) return;
     clip.setPointerCapture(e.pointerId);
     seek(entry, at(e));
   });
@@ -855,8 +987,8 @@ function setCompareSrc(entry, which) {
   entry.compareSrc = which;
   const audio = audioOf(entry);
   const url = which === 'converted' && entry.job?.status === 'done'
-    ? `${API}/api/jobs/${entry.job.id}/audio`
-    : `${API}/api/files/${entry.serverId}/audio`;
+    ? entry.job.url || `${API}/api/jobs/${entry.job.id}/audio`
+    : originalUrl(entry);
   entry.el.querySelectorAll('[data-src]').forEach((b) => {
     b.setAttribute('aria-checked', String(b.dataset.src === entry.compareSrc));
   });
@@ -914,7 +1046,12 @@ function refreshSummary() {
   el.listCount.textContent = all.length === 1 ? '1 arquivo' : `${all.length} arquivos`;
 
   el.convert.disabled = ready.length === 0;
-  el.convert.textContent = ready.length > 1 ? `Converter ${ready.length} arquivos` : 'Converter';
+  const done = all.filter((e) => e.job?.status === 'done');
+  const busy = all.some(isActive);
+  el.convert.textContent = ready.length > 1 ? `Converter ${ready.length} arquivos`
+    : ready.length ? 'Converter' : busy ? 'Convertendo…' : done.length ? 'Tudo convertido' : 'Converter';
+  el.saveAll.hidden = done.length < 2;
+  el.saveAll.textContent = `Baixar os ${done.length} prontos`;
 
   const planned = ready.map((e) => computePlan(e)?.plan).filter(Boolean);
   const total = planned.reduce((s, p) => s + p.estimatedBytes, 0);
@@ -930,7 +1067,7 @@ function refreshSummary() {
     lines.push(`<div class="total"><span>Saída estimada</span><strong>${fmtMB(total)}</strong></div>`);
     lines.push(`<div class="sub">Entrada ${fmtMB(totalIn)} · ${planned.length} ${planned.length === 1 ? 'arquivo pronto' : 'arquivos prontos'}</div>`);
   } else if (uploadingCount) {
-    lines.push(`<div class="total"><span>Enviando ${uploadingCount} ${uploadingCount === 1 ? 'arquivo' : 'arquivos'}…</span></div>`);
+    lines.push(`<div class="total"><span>Recebendo ${uploadingCount} ${uploadingCount === 1 ? 'arquivo' : 'arquivos'}…</span></div>`);
   }
   for (const w of warns) {
     const safe = w.replace(/&/g, '&amp;').replace(/</g, '&lt;');
@@ -1018,15 +1155,28 @@ function bindDrop() {
   });
 }
 
+let serverHealth = null;
+function showEngine() {
+  const ok = useLocal || serverHealth?.ok;
+  el.engine.classList.toggle('ok', !!ok);
+  el.engine.classList.toggle('err', !ok && !!serverHealth);
+  if (engineStatus) el.engineText.textContent = engineStatus;
+  else if (useLocal) el.engineText.textContent = 'Converte no seu navegador';
+  else if (ok) el.engineText.textContent = `FFmpeg ${serverHealth.version} · ${onThisMachine ? 'processamento local' : 'servidor pronto'}`;
+  else if (serverHealth) el.engineText.textContent = serverHealth.error;
+  const tagline = $('#tagline');
+  if (useLocal) tagline.textContent = 'A conversão roda no seu navegador. Links do Drive (e a saída em Opus) passam pelo servidor e são apagados depois. Os originais nunca são alterados.';
+  else if (!onThisMachine) tagline.textContent = 'Os arquivos vão para o servidor só para converter e são apagados em até 6 horas. Os originais nunca são alterados.';
+}
+
 async function checkEngine() {
+  showEngine();
   try {
-    const h = await api(API + '/api/health');
-    el.engine.classList.add('ok');
-    el.engineText.textContent = `FFmpeg ${h.version} · ${API ? 'servidor pronto' : 'processamento local'}`;
+    serverHealth = await api(API + '/api/health'); // também acorda o servidor, para o Drive responder rápido
   } catch (err) {
-    el.engine.classList.add('err');
-    el.engineText.textContent = err.message || 'FFmpeg indisponível';
+    serverHealth = { ok: false, error: err.message || 'FFmpeg indisponível' };
   }
+  showEngine();
 }
 
 function init() {
@@ -1036,6 +1186,12 @@ function init() {
   renderPanel();
   el.convert.addEventListener('click', convertAll);
   el.clearAll.addEventListener('click', clearAll);
+  el.saveAll.addEventListener('click', async () => {
+    for (const a of el.list.querySelectorAll('a[download]')) {
+      a.click();
+      await new Promise((r) => setTimeout(r, 400)); // o navegador descarta downloads disparados juntos
+    }
+  });
   el.driveForm.addEventListener('submit', (e) => {
     e.preventDefault();
     if (addDriveLinks(el.driveUrl.value)) el.driveUrl.value = '';
@@ -1046,9 +1202,3 @@ function init() {
 }
 
 init();
-
-// Site com servidor separado (ex.: Netlify + Render): os arquivos são enviados ao servidor.
-if (API) {
-  const tagline = $('#tagline');
-  if (tagline) tagline.textContent = 'Os arquivos vão para o servidor só para converter e são apagados em até 6 horas. Os originais nunca são alterados.';
-}

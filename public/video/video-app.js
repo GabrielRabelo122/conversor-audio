@@ -1,5 +1,5 @@
 import { Engine, EngineError } from './engine.js';
-import { probeMedia, extractPcm, probeKeyframes, runSync, exportTake, convertVideo, CONVERT_FORMATS, fmtClock, canCopyFor } from './pipeline.js';
+import { probeMedia, extractPcm, probeKeyframes, runSync, exportTake, convertVideo, CONVERT_FORMATS, fmtClock, canCopyFor, canRemux } from './pipeline.js';
 import { planTakes, detectPauses } from './planner-cuts.js';
 import { makeZip } from './zip.js';
 import { sentenceEnds, segmentsInRange, toVideoTimeline, describeTake, slugify, hookStarts } from './transcript.js';
@@ -81,8 +81,15 @@ function resetResults() {
   timeline.setTakes([]); timeline.setGood(null);
 }
 
-function updateAnalyze() { $('analyze').disabled = S.busy || !S.video || !!driveVideo?.busy || !!driveGood?.busy; }
+function updateAnalyze() {
+  // Depois da análise, o próximo passo é gerar: o botão principal muda.
+  $('generate').hidden = !S.plan; $('analyze').textContent = S.plan ? 'Analisar de novo' : 'Analisar';
+  $('analyze').className = S.plan ? 'ghost' : 'primary';
+  $('analyze').hidden = S.busy && !!S.plan;
+  $('analyze').disabled = S.busy || !S.video || !!driveVideo?.busy || !!driveGood?.busy;
+}
 
+let modeTouched = false;
 let driveVideo = null; let driveGood = null; // downloads do Drive em andamento
 
 function setVideo(f) {
@@ -94,7 +101,10 @@ function setVideo(f) {
 function setGood(f) {
   S.good = { file: f }; resetResults(); showAlert('');
   $('goodName').textContent = f.name; $('goodMeta').textContent = sizeText(f.size);
-  $('dropGood').classList.add('has'); updateAnalyze();
+  $('dropGood').classList.add('has');
+  // Quem traz um áudio bom normalmente quer só trocar o som; a escolha da pessoa sempre vale.
+  if (!modeTouched) { document.querySelector('input[name="cutMode"][value="nenhum"]').checked = true; updateCutUI(); }
+  updateAnalyze();
 }
 // Escolher um arquivo do aparelho cancela o download do Drive daquele campo.
 bindDrop('dropVideo', 'videoInput', (f) => { driveVideo.cancel(); setVideo(f); });
@@ -121,7 +131,7 @@ function updateCutUI() {
   $('tempoBox').hidden = m !== 'tempo';
   $('limitsBox').hidden = !(m === 'falas' || m === 'pausas');
 }
-document.querySelectorAll('input[name="cutMode"]').forEach((r) => r.addEventListener('change', updateCutUI));
+document.querySelectorAll('input[name="cutMode"]').forEach((r) => r.addEventListener('change', () => { modeTouched = true; updateCutUI(); }));
 updateCutUI();
 
 function tempoLimits() {
@@ -259,16 +269,16 @@ function renderSync() {
   $('syncText').textContent = txt;
   const ul = $('syncNotes'); ul.replaceChildren();
   const notes = [...r.notes];
-  if (r.confidence === 'baixa') notes.unshift('Não tenho certeza. Ouça a prévia com atenção antes de continuar.');
+  if (r.confidence !== 'alta') notes.unshift('Não tenho certeza. Ouça a prévia e marque a confirmação para poder gerar.');
   notes.forEach((n) => { const li = document.createElement('li'); li.textContent = n; ul.append(li); });
-  $('confirmRow').hidden = false;
+  $('confirmRow').hidden = r.confidence === 'alta';
   // Do tempo do áudio bom para o tempo do vídeo.
   timeline.setGood({ start: -r.offsetSec / r.rate, end: (S.good.info.duration - r.offsetSec) / r.rate, name: S.good.file.name });
   updateGenerate();
 }
 
 function updateGenerate() {
-  const needs = !!S.sync;
+  const needs = !!S.sync && S.sync.confidence !== 'alta'; // na dúvida, a pessoa confere a prévia antes
   $('generate').disabled = S.busy || !S.plan || (needs && !$('confirmSync').checked);
 }
 $('confirmSync').onchange = updateGenerate;
@@ -382,7 +392,7 @@ $('zipAll').onclick = () => {
 // ------------------------------------------------------------------ conversor
 const MAX_CONVERT = 1.5e9;
 const TOO_BIG = 'Este arquivo é grande demais para converter no navegador (limite prático ~1,5 GB). Use um computador com mais memória ou corte o vídeo antes.';
-const conv = { busy: false, file: null, info: null, format: 'mp4', quality: 'media', height: 0, speed: 'equilibrada' };
+const conv = { busy: false, file: null, info: null, format: 'mp4', quality: 'original', height: 0, speed: 'equilibrada' };
 function chips(id, items, key, onPick) {
   const box = $(id);
   items.forEach(([val, label]) => {
@@ -392,7 +402,7 @@ function chips(id, items, key, onPick) {
   });
 }
 chips('convFormats', Object.entries(CONVERT_FORMATS).map(([k, v]) => [k, v.label]), 'format');
-chips('convQuality', [['alta', 'Alta'], ['media', 'Equilibrada'], ['baixa', 'Menor arquivo']], 'quality');
+chips('convQuality', [['original', 'Original'], ['alta', 'Alta'], ['media', 'Equilibrada'], ['baixa', 'Menor arquivo']], 'quality');
 chips('convSpeed', [['equilibrada', 'Equilibrada (menor arquivo)'], ['rapida', 'Rápida (arquivo maior)']], 'speed');
 chips('convHeight', [[0, 'Original'], [1080, '1080p'], [720, '720p'], [480, '480p']], 'height');
 
@@ -417,8 +427,8 @@ $('convert').onclick = async () => {
     if (conv.file.size > MAX_CONVERT) throw new Error(TOO_BIG);
     const info = await probeMedia(engine, conv.file);
     if (!info.hasVideo) throw new Error('Esse arquivo não tem imagem. Para áudio, use a aba Áudio.');
-    $('convText').textContent = 'Convertendo… (vídeos longos levam um tempo; mantenha esta aba aberta)';
-    const bytes = await convertVideo(engine, conv.file, { format: conv.format, quality: conv.quality, height: conv.height, speed: conv.speed }, {
+    $('convText').textContent = canRemux(info, conv) ? 'Trocando o formato, sem recodificar…' : 'Convertendo… (vídeos longos levam um tempo; mantenha esta aba aberta)';
+    const bytes = await convertVideo(engine, conv.file, { info, format: conv.format, quality: conv.quality, height: conv.height, speed: conv.speed }, {
       duration: info.duration, onProgress: (f) => setProgress('convProg', f),
     });
     const ext = CONVERT_FORMATS[conv.format].ext;

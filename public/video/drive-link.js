@@ -53,7 +53,7 @@ export async function fetchDriveFile(url, { signal, onProgress, maxBytes = Infin
     id = imp.id;
     while (imp.status === 'downloading') {
       if (imp.total > maxBytes) throw new Error(tooBig);
-      onProgress(imp.total ? `Baixando do Drive… ${Math.floor(100 * imp.received / imp.total)}%` : 'Baixando do Drive…', imp.total ? imp.received / imp.total / 2 : null);
+      onProgress(imp.total ? `Baixando do Drive… ${Math.floor(100 * imp.received / imp.total)}%` : 'Baixando do Drive…', imp.total ? imp.received / imp.total / 2 : null, imp.name);
       await pause(500, signal);
       ({ import: imp } = await retry(signal, () => request(`/api/imports/${id}`, { signal }, json)));
     }
@@ -61,16 +61,25 @@ export async function fetchDriveFile(url, { signal, onProgress, maxBytes = Infin
     const { size, name } = imp.file;
     if (size > maxBytes) throw new Error(tooBig);
 
-    const parts = [];
-    for (let from = 0; from < size; from += PART_BYTES) {
-      onProgress(`Trazendo para o navegador… ${Math.floor(100 * from / size)}%`, 0.5 + from / size / 2);
-      const to = Math.min(size, from + PART_BYTES) - 1;
-      parts.push(await retry(signal, async () => {
-        const blob = await request(`/api/files/${id}/audio`, { signal, headers: { Range: `bytes=${from}-${to}` } }, (r) => r.blob());
-        if (blob.size !== to - from + 1) throw new Error('Parte incompleta');
-        return blob;
-      }));
-    }
+    const parts = new Array(Math.ceil(size / PART_BYTES));
+    let next = 0;
+    let got = 0;
+    const worker = async () => {
+      while (next < parts.length) {
+        const i = next++;
+        const from = i * PART_BYTES;
+        const to = Math.min(size, from + PART_BYTES) - 1;
+        parts[i] = await retry(signal, async () => {
+          const blob = await request(`/api/files/${id}/audio`, { signal, headers: { Range: `bytes=${from}-${to}` } }, (r) => r.blob());
+          if (blob.size !== to - from + 1) throw new Error('Parte incompleta');
+          return blob;
+        });
+        got += to - from + 1;
+        onProgress(`Trazendo para o navegador… ${Math.floor(100 * got / size)}%`, 0.5 + got / size / 2, name);
+      }
+    };
+    onProgress('Trazendo para o navegador… 0%', 0.5, name);
+    await Promise.all(Array.from({ length: Math.min(3, parts.length) }, worker));
     return new File(parts, name);
   } finally {
     if (id) fetch(`${API}/api/imports/${id}`, { method: 'DELETE' }).catch(() => {});

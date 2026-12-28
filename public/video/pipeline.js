@@ -168,17 +168,30 @@ export async function exportTake(engine, videoFile, goodFile, take, sync, { onPr
   }
 }
 
+// Áudio do WebM em Vorbis: o codificador Opus deste motor derruba a aba do navegador.
 export const CONVERT_FORMATS = {
   mp4: { label: 'MP4 (H.264)', ext: 'mp4', v: ['libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'], a: ['aac', '-b:a', '160k'], extra: ['-movflags', '+faststart'], crf: true },
-  webm: { label: 'WebM (VP8)', ext: 'webm', v: ['libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '0'], a: ['libopus', '-b:a', '128k'], extra: [], crf: true },
+  webm: { label: 'WebM (VP8)', ext: 'webm', v: ['libvpx', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '0'], a: ['libvorbis', '-b:a', '160k'], extra: [], crf: true },
   mov: { label: 'MOV (H.264)', ext: 'mov', v: ['libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'], a: ['aac', '-b:a', '160k'], extra: [], crf: true },
   mkv: { label: 'MKV (H.264)', ext: 'mkv', v: ['libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'], a: ['aac', '-b:a', '160k'], extra: [], crf: true },
 };
 
+/** Dá para só trocar o contêiner, sem recodificar? Instantâneo e sem perda. */
+export function canRemux(info, { format, quality, height = 0 }) {
+  return quality === 'original' && format !== 'webm' && info?.vcodec === 'h264'
+    && (!height || (info.height > 0 && info.height <= height));
+}
+
+export function buildRemuxArgs({ input, out, info, format }) {
+  const audio = ['aac', 'mp3'].includes(info?.acodec) ? ['copy'] : CONVERT_FORMATS[format].a;
+  return ['-v', 'error', '-stats', '-i', input, '-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'copy', '-c:a', ...audio,
+    ...CONVERT_FORMATS[format].extra, '-y', out];
+}
+
 // 'rapida' usa a predefinição mais veloz do x264: cerca de 2,5x mais rápido, mas o arquivo fica bem maior.
 export function buildConvertArgs({ input, out, format, quality = 'media', height = 0, speed = 'equilibrada' }) {
   const f = CONVERT_FORMATS[format];
-  const crf = { alta: 20, media: 24, baixa: 29 }[quality] ?? 24;
+  const crf = { original: 18, alta: 20, media: 24, baixa: 29 }[quality] ?? 24;
   const preset = speed === 'equilibrada' ? 'veryfast' : 'ultrafast';
   const args = ['-v', 'error', '-stats', '-i', input, '-map', '0:v:0?', '-map', '0:a:0?'];
   const vf = [];
@@ -195,8 +208,9 @@ export function buildConvertArgs({ input, out, format, quality = 'media', height
 export async function convertVideo(engine, file, opts, { onProgress, duration } = {}) {
   const m = await engine.mount(file);
   const out = `/conv.${CONVERT_FORMATS[opts.format].ext}`;
+  const remux = canRemux(opts.info, opts);
   try {
-    const r = await engine.exec(buildConvertArgs({ input: m.path, out, ...opts }), {
+    const r = await engine.exec(remux ? buildRemuxArgs({ input: m.path, out, ...opts }) : buildConvertArgs({ input: m.path, out, ...opts }), {
       onLine: (line) => { const t = parseProgressTime(line); if (t != null && duration && onProgress) onProgress(Math.min(1, t / duration)); },
     });
     if (r.code !== 0) throw new Error('O ffmpeg não conseguiu converter este vídeo.\n' + r.log.split('\n').slice(-6).join('\n'));

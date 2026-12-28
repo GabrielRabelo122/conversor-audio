@@ -207,10 +207,26 @@ async function serveStatic(req, res, p) {
     throw new HttpError(404, 'Não encontrado.');
   }
   if (!stat.isFile()) throw new HttpError(404, 'Não encontrado.');
+  // vendor/ só muda junto com a versão: o motor (32 MB) é baixado uma vez e fica guardado.
+  const etag = `"${stat.size.toString(36)}-${Math.round(stat.mtimeMs).toString(36)}"`;
+  const cache = p.startsWith('/vendor/') ? 'public, max-age=31536000, immutable' : 'no-cache';
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, { ETag: etag, 'Cache-Control': cache, 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cross-Origin-Opener-Policy': 'same-origin' });
+    return res.end();
+  }
+  // Versão comprimida, criada na montagem da imagem (Dockerfile).
+  let sendPath = filePath;
+  let encoding = {};
+  if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
+    const gz = await fsp.stat(`${filePath}.gz`).catch(() => null);
+    if (gz) { sendPath = `${filePath}.gz`; stat = gz; encoding = { 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }; }
+  }
   res.writeHead(200, {
+    ...encoding,
+    ETag: etag,
     'Content-Type': MIME[path.extname(filePath)] || 'application/octet-stream',
     'Content-Length': stat.size,
-    'Cache-Control': 'no-cache',
+    'Cache-Control': cache,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; connect-src 'self' https:; object-src 'none'; base-uri 'none'",
@@ -218,7 +234,7 @@ async function serveStatic(req, res, p) {
     'Cross-Origin-Embedder-Policy': 'require-corp',
   });
   if (req.method === 'HEAD') return res.end();
-  fs.createReadStream(filePath).pipe(res);
+  fs.createReadStream(sendPath).pipe(res);
 }
 
 // Serve áudio com suporte a Range (necessário para o player buscar posições em arquivos grandes).

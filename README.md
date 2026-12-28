@@ -13,6 +13,7 @@ nada para a internet. Ele só acessa a internet para baixar um link do Google Dr
 - Arrastar e soltar, conversão em lote, progresso em tempo real, cancelamento
 - Player com forma de onda: ouça, navegue e compare original × convertido na mesma posição
 - Link do Google Drive: o servidor baixa o arquivo direto e já converte (retoma se a conexão cair)
+- No site hospedado, o áudio é convertido no navegador de quem usa; o servidor fica de reserva (e faz o Opus). Em `127.0.0.1` usa o FFmpeg nativo. `?motor=navegador` ou `?motor=servidor` força a escolha
 - Downloads individuais; os originais nunca são alterados
 - Opção de manter ou remover tags e capa
 
@@ -76,6 +77,8 @@ server.js            servidor HTTP (stdlib), uploads por streaming, Range para o
 lib/ffmpeg.js        probe de metadados, montagem de argumentos e progresso do FFmpeg
 lib/drive.js         leitura de links e download do Google Drive
 lib/store.js         arquivos temporários, fila de conversões, limpeza
+shared/media.js      leitura de metadados e argumentos do FFmpeg (servidor e navegador)
+public/local-audio.js  conversão de áudio no navegador
 shared/planner.js    regras de codec e planejamento de bitrate (servidor e navegador)
 public/              interface (HTML, CSS e JS sem build); wave.js desenha as formas de onda
 test/                testes unitários e de integração

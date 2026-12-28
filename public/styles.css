@@ -327,3 +327,5 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bo
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+.list-actions { display: flex; align-items: center; gap: 6px; }

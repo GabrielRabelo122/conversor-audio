@@ -85,7 +85,7 @@ try {
   check('sincronia encontrada no ponto certo', /começa em 0*0?:?0?9[.,][45]/.test(await v.textContent('#syncText')), (await v.textContent('#syncText')).slice(0, 60));
   const n = await v.locator('.tl-take').count();
   check('takes na linha do tempo e na lista', n >= 2 && n === await v.locator('#takesList li').count(), `${n}`);
-  check('gerar espera a confirmação da sincronia', await v.isDisabled('#generate'));
+  check('confiança alta: já pode gerar, sem passo extra', await v.isEnabled('#generate') && await v.isHidden('#confirmRow'));
   await v.locator('.tl-take').nth(1).click();
   const start = await v.evaluate(() => { const b = document.querySelectorAll('.tl-take')[1]; return parseFloat(b.style.left) / 100 * 48; });
   await v.waitForFunction((s) => { const x = document.querySelector('#monCut video'); return !x.paused && x.currentTime > s && x.currentTime < s + 4; }, start);
@@ -98,7 +98,6 @@ try {
 
   await v.click('#preview');
   await v.waitForFunction(() => /Prévia pronta/.test(document.getElementById('progText').textContent), null, { timeout: 60000 });
-  await v.check('#confirmSync');
   await v.click('#generate');
   await v.waitForFunction((k) => document.querySelectorAll('.tl-take[data-state="done"]').length === k, n, { timeout: 90000 });
   let total = 0;
@@ -119,6 +118,20 @@ try {
   await v.locator('#planCard').scrollIntoViewIfNeeded();
   await shot(v, 'v3');
   await v.click('#tabConv');
+  const convert = async (input, format) => {
+    await v.setInputFiles('#convInput', input);
+    await v.click(`#convFormats button:nth-child(${format})`);
+    const t = Date.now();
+    await v.click('#convert');
+    await v.waitForFunction(() => document.querySelector('#convResult a'), null, { timeout: 60000 });
+    const [d] = await Promise.all([v.waitForEvent('download'), v.click('#convResult a')]);
+    await d.saveAs(file(d.suggestedFilename()));
+    ff('-i', file(d.suggestedFilename()), '-f', 'null', '-');
+    return Date.now() - t;
+  };
+  check('vídeo para WebM não derruba a aba', await convert(file('t0.mp4'), 2) > 0);
+  const ms = await convert(file('t0.mp4'), 3);
+  check('MP4 para MOV sem recodificar é rápido', ms < 5000, `${ms} ms`);
   await shot(v, 'v4');
   await v.click('#tabCut');
   await v.setViewportSize({ width: 390, height: 844 });

@@ -84,7 +84,7 @@
           <label class="field"><span>Ajuste fino</span><input id="nudge" type="number" step="10" value="0" inputmode="numeric" aria-label="Ajuste fino em milissegundos"><span>ms</span></label>
         </div>
         <video id="previewVideo" controls playsinline hidden></video>
-        <label class="check" id="confirmRow" hidden><input type="checkbox" id="confirmSync"> Assisti à prévia e a sincronia está correta</label>
+        <label class="check" id="confirmRow" hidden><input type="checkbox" id="confirmSync"> Vi a prévia e a sincronia está correta</label>
       </div>
 
       <div class="vcard" id="planCard" hidden>
@@ -92,7 +92,6 @@
         <p class="hint" id="planInfo"></p>
         <ol class="takes" id="takesList"></ol>
         <div class="btns">
-          <button type="button" class="primary" id="generate">Gerar</button>
           <button type="button" class="secondary" id="zipAll" hidden>Baixar tudo (.zip)</button>
         </div>
       </div>
@@ -135,9 +134,9 @@
         <div class="group">
           <h2>Como cortar</h2>
         <div  role="radiogroup" aria-label="Como cortar">
-          <label class="mode"><input type="radio" name="cutMode" value="falas" checked><span class="mode-title">Pelas falas</span><span class="mode-desc">Cada take termina no fim de uma frase. Ideal para palestras e entrevistas. A fala é transcrita no seu navegador.</span></label>
+          <label class="mode"><input type="radio" name="cutMode" value="falas"><span class="mode-title">Pelas falas</span><span class="mode-desc">Cada take termina no fim de uma frase e ganha título. Mais demorado: transcreve a fala e baixa 250 MB na primeira vez.</span></label>
           <label class="mode"><input type="radio" name="cutMode" value="tempo"><span class="mode-title">Tempo fixo</span><span class="mode-desc">Takes de tamanho parecido. Mais rápido, mas pode cortar uma frase no meio.</span></label>
-          <label class="mode"><input type="radio" name="cutMode" value="pausas"><span class="mode-title">Pelas pausas</span><span class="mode-desc">Corta nos silêncios. Bom para vídeos com muita música ou ruído. Sem transcrição.</span></label>
+          <label class="mode"><input type="radio" name="cutMode" value="pausas" checked><span class="mode-title">Pelas pausas</span><span class="mode-desc">Corta nos silêncios da fala. Rápido, sem baixar nada.</span></label>
           <label class="mode"><input type="radio" name="cutMode" value="nenhum"><span class="mode-title">Só sincronizar</span><span class="mode-desc">Não corta. Só troca o som do vídeo pelo áudio bom.</span></label>
         </div>
         <div id="tempoBox" class="sub" hidden>
@@ -152,6 +151,7 @@
         <div class="dock">
           <p class="status" id="progText" aria-live="polite"></p>
           <div class="progress" id="prog" hidden><span></span></div>
+          <button type="button" class="primary" id="generate" hidden>Gerar</button>
           <button type="button" class="primary" id="analyze" disabled>Analisar</button>
           <button type="button" class="ghost" id="cancel" hidden>Cancelar</button>
         </div>
@@ -207,6 +207,7 @@
         <div class="group">
           <h2>Qualidade</h2>
           <div class="chips" id="convQuality" role="radiogroup" aria-label="Qualidade"></div>
+          <p class="hint">Original troca só o formato quando dá: leva segundos e não perde nada. As outras recodificam, o que é bem mais demorado.</p>
         </div>
         <div class="group">
           <h2>Velocidade</h2>

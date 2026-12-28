@@ -14,6 +14,8 @@ COPY --chown=node:node package.json server.js ./
 COPY --chown=node:node lib ./lib
 COPY --chown=node:node shared ./shared
 COPY --chown=node:node public ./public
+# Motor e transcrição comprimidos: primeira visita bem mais rápida.
+RUN find public/vendor -name '*.wasm' -exec gzip -9 -k {} +
 
 USER node
 EXPOSE 10000
