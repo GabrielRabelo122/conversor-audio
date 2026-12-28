@@ -1,39 +1,26 @@
-import { drawWave, artPeaks } from '/wave.js';
+import { drawWave } from '/wave.js';
 import { createLocalAudio, LocalUnavailable } from '/local-audio.js';
 import { fetchDriveFile } from '/video/drive-link.js';
 import { outputName, MediaError } from '/shared/media.js';
-import { FORMATS, QUALITIES, planFromMeta, quantizeKbps, fmtMB } from '/shared/planner.js';
+import { FORMATS, planFromMeta, quantizeKbps } from '/shared/planner.js';
+import { h, choices, toggle, openSheet, closeSheet, refreshSheet, tickSheet, sheetView, bindHand, toast, isVideoFile, sizeText, saveUrl } from '/ui.js';
 
 const $ = (sel) => document.querySelector(sel);
 // Endereço do backend: vazio quando a interface é servida pelo próprio servidor.
 const API = (window.APP_CONFIG && window.APP_CONFIG.apiBase) || '';
-const nf = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
-const nfInt = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
+const nf = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 0 });
 
-// No site hospedado, a conversão roda no navegador de quem usa (o servidor é pequeno e fica de reserva).
-// No próprio computador, o FFmpeg nativo do servidor local é mais rápido.
-const engineChoice = new URLSearchParams(location.search).get('motor');
-const onThisMachine = !API && /^(localhost|127\.|\[::1\])/.test(location.hostname);
-let useLocal = window.crossOriginIsolated && (engineChoice ? engineChoice === 'navegador' : !onThisMachine);
-const local = createLocalAudio({ onStatus: (t) => { engineStatus = t; showEngine(); } });
-let engineStatus = '';
+// A conversão roda no navegador de quem usa; o servidor fica de reserva. ?motor=servidor força a reserva.
+let useLocal = window.crossOriginIsolated && new URLSearchParams(location.search).get('motor') !== 'servidor';
+const local = createLocalAudio({ onStatus: () => {} });
 
-const STORE_KEY = 'conversor-audio:v1';
-const FORMAT_ORDER = ['mp3', 'm4a', 'aac', 'ogg', 'opus', 'flac', 'wav'];
-const QUALITY_ORDER = ['max', 'balanced', 'compact', 'custom'];
-const QUALITY_HINT = {
-  max: 'Melhor fidelidade possível',
-  balanced: 'Ótimo equilíbrio entre som e tamanho',
-  compact: 'Arquivo menor, som ainda limpo',
-  custom: 'Você define a taxa de bits',
-};
-const TARGET_PRESETS = [10, 25, 45, 100, 250];
+const STORE_KEY = 'comunicacao-conviva:v1';
 const MAX_UPLOAD = 4 * 1024 ** 3;
+const MAX_VIDEO = 1.5e9; // o vídeo pronto fica na memória do navegador
 const UPLOAD_CONCURRENCY = 2;
-const CODEC_NAMES = { mp3: 'MP3', aac: 'AAC', flac: 'FLAC', vorbis: 'Vorbis', opus: 'Opus', alac: 'ALAC' };
-const OUT_CODEC = { mp3: 'MP3', m4a: 'AAC', aac: 'AAC', ogg: 'Vorbis', opus: 'Opus', flac: 'FLAC' };
+const VIDEO_FORMATS = { mp4: 'MP4', mov: 'MOV', som: 'Só o som', webm: 'WebM', mkv: 'MKV' };
 
-const defaults = { format: 'mp3', quality: 'balanced', customKbps: 192, targetOn: false, targetMB: 45, keepMetadata: true };
+const defaults = { format: 'mp3', quality: 'balanced', customKbps: 192, targetOn: false, targetMB: 45, keepMetadata: true, video: 'mp4', height: 0 };
 const settings = loadSettings();
 
 const files = new Map();
@@ -43,41 +30,18 @@ let uid = 0;
 let pollTimer = null;
 
 const el = {
-  work: $('#work'),
-  drop: $('#drop'),
-  dropArt: $('#dropArt'),
-  input: $('#fileInput'),
-  driveForm: $('#driveForm'),
-  driveUrl: $('#driveUrl'),
-  list: $('#files'),
-  listHead: $('#listHead'),
-  listCount: $('#listCount'),
-  clearAll: $('#clearAll'),
-  saveAll: $('#saveAll'),
-  alert: $('#alert'),
-  formats: $('#formats'),
-  qualities: $('#qualities'),
-  customBox: $('#customBox'),
-  kbps: $('#kbps'),
-  kbpsOut: $('#kbpsOut'),
-  losslessHint: $('#losslessHint'),
-  targetOn: $('#targetOn'),
-  targetBox: $('#targetBox'),
-  targetChips: $('#targetChips'),
-  targetMB: $('#targetMB'),
-  keepMeta: $('#keepMeta'),
-  summary: $('#summary'),
-  convert: $('#convert'),
-  engine: $('#engine'),
-  engineText: $('#engineText'),
-  rowTpl: $('#rowTemplate'),
+  input: $('#fileInput'), driveForm: $('#driveForm'), driveUrl: $('#driveUrl'), list: $('#files'), listBox: $('#listBox'),
+  listCount: $('#listCount'), clearAll: $('#clearAll'), saveAll: $('#saveAll'), rowTpl: $('#rowTemplate'),
 };
 
-// ---------- Configurações ----------
+// ---------- Opções ----------
 
 function loadSettings() {
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem(STORE_KEY) || '{}') };
+    const s = { ...defaults, ...JSON.parse(localStorage.getItem(STORE_KEY) || '{}') };
+    if (!FORMATS[s.format]) s.format = defaults.format;
+    if (!VIDEO_FORMATS[s.video]) s.video = defaults.video;
+    return s;
   } catch {
     return { ...defaults };
   }
@@ -87,163 +51,150 @@ function saveSettings() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(settings)); } catch { /* modo privado */ }
 }
 
-function apiSettings() {
-  return {
-    format: settings.format,
-    quality: settings.quality,
-    customKbps: settings.customKbps,
-    targetMB: settings.targetOn ? settings.targetMB : null,
-    keepMetadata: settings.keepMetadata,
+const audioSettings = (over = {}) => ({
+  format: settings.format, quality: settings.quality, customKbps: settings.customKbps,
+  targetMB: settings.targetOn ? settings.targetMB : null, keepMetadata: settings.keepMetadata, ...over,
+});
+
+/** O que fazer com o arquivo, conforme a escolha no pop-up. */
+function wanted(asVideo) {
+  if (!asVideo) return { audio: audioSettings() };
+  if (settings.video === 'som') return { audio: { format: 'mp3', quality: 'balanced', customKbps: 192, targetMB: null, keepMetadata: true } };
+  return { video: settings.video, height: settings.height };
+}
+const wantLabel = (w) => (w.video ? VIDEO_FORMATS[w.video] : FORMATS[w.audio.format].label);
+
+// ---------- Pop-up: para qual formato? ----------
+
+let more = false;     // mais formatos
+let advanced = false; // mais opções
+
+const looksVideo = (e) => (e.meta ? !!e.meta.video : isVideoFile(e.file || { name: e.name }));
+
+function askFormat(entries) {
+  entries = entries.filter((e) => !e.removed && e.status !== 'error');
+  if (!entries.length) return;
+  const alive = () => entries.filter((e) => !e.removed);
+  const set = (k, v) => { settings[k] = v; saveSettings(); refreshSheet(); };
+  const asVideo = () => alive().length > 0 && alive().every(looksVideo);
+
+  const estimate = (quality) => {
+    try {
+      const total = alive().reduce((s, e) => s + planFromMeta(e.meta, audioSettings({ quality, targetMB: null })).estimatedBytes, 0);
+      return sizeText(total);
+    } catch { return ''; }
   };
-}
 
-function renderPanel() {
-  const f = FORMATS[settings.format];
-  const lossless = f.lossless;
-  const targetOn = settings.targetOn;
-
-  el.formats.replaceChildren(...FORMAT_ORDER.map((key) => {
-    const fm = FORMATS[key];
-    const b = button('chip', fm.label, { role: 'radio', 'aria-checked': String(key === settings.format), 'data-format': key });
-    const tag = document.createElement('span');
-    tag.className = 'tag';
-    tag.textContent = fm.lossless ? 'sem perda' : 'compactado';
-    b.append(tag);
-    return b;
-  }));
-
-  el.qualities.setAttribute('aria-disabled', String(lossless || targetOn));
-  el.qualities.replaceChildren(...QUALITY_ORDER.map((key) => {
-    const q = QUALITIES[key];
-    const value = key === 'custom'
-      ? `${quantizeKbps(f, settings.customKbps)} kbps`
-      : `${q.lossy[f.key]} kbps`;
-    const b = button('option', null, {
-      role: 'radio', 'aria-checked': String(key === settings.quality), 'data-quality': key,
-      disabled: lossless || targetOn ? 'true' : null,
-    });
-    const main = document.createElement('span');
-    main.className = 'opt-main';
-    const name = document.createElement('span');
-    name.className = 'opt-name';
-    name.textContent = q.label;
-    const hint = document.createElement('span');
-    hint.className = 'opt-hint';
-    hint.textContent = QUALITY_HINT[key];
-    main.append(name, hint);
-    const val = document.createElement('span');
-    val.className = 'opt-val';
-    val.textContent = lossless ? '' : value;
-    b.append(main, val);
-    return b;
-  }));
-
-  el.losslessHint.hidden = !lossless;
-  el.customBox.hidden = lossless || targetOn || settings.quality !== 'custom';
-  el.kbps.min = f.minKbps;
-  el.kbps.max = f.maxKbps;
-  el.kbps.value = settings.customKbps;
-  el.kbpsOut.textContent = `${quantizeKbps(f, settings.customKbps)} kbps`;
-
-  el.targetOn.setAttribute('aria-checked', String(targetOn));
-  el.targetOn.classList.toggle('on', targetOn);
-  el.targetBox.hidden = !targetOn;
-  el.targetChips.replaceChildren(...TARGET_PRESETS.map((mb) => {
-    const b = button('', `${mb} MB`, { 'aria-pressed': String(mb === Number(settings.targetMB)), 'data-target': mb });
-    return b;
-  }));
-  el.targetMB.value = settings.targetMB;
-
-  el.keepMeta.setAttribute('aria-checked', String(settings.keepMetadata));
-  el.keepMeta.classList.toggle('on', settings.keepMetadata);
-}
-
-function button(className, text, attrs = {}) {
-  const b = document.createElement('button');
-  b.type = 'button';
-  if (className) b.className = className;
-  if (text != null) b.textContent = text;
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v != null) b.setAttribute(k, v);
-  }
-  return b;
-}
-
-function bindPanel() {
-  el.formats.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-format]');
-    if (!b) return;
-    settings.format = b.dataset.format;
-    afterSettingsChange();
-  });
-  el.qualities.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-quality]');
-    if (!b || b.disabled) return;
-    settings.quality = b.dataset.quality;
-    afterSettingsChange();
-  });
-  el.kbps.addEventListener('input', () => {
-    settings.customKbps = Number(el.kbps.value);
-    el.kbpsOut.textContent = `${quantizeKbps(FORMATS[settings.format], settings.customKbps)} kbps`;
-    saveSettings();
-    refreshRows();
-  });
-  el.targetOn.addEventListener('click', () => {
-    settings.targetOn = !settings.targetOn;
-    afterSettingsChange();
-  });
-  el.targetChips.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-target]');
-    if (!b) return;
-    settings.targetMB = Number(b.dataset.target);
-    afterSettingsChange();
-  });
-  el.targetMB.addEventListener('input', () => {
-    const v = Math.round(Number(el.targetMB.value));
-    if (v >= 1 && v <= 100000) {
-      settings.targetMB = v;
-      el.targetChips.querySelectorAll('[data-target]').forEach((c) => c.setAttribute('aria-pressed', String(Number(c.dataset.target) === v)));
-      saveSettings();
-      refreshRows();
+  const audioBody = () => {
+    const f = FORMATS[settings.format];
+    const known = ['mp3', 'wav', 'm4a'];
+    const extra = ['flac', 'ogg', 'aac', 'opus'];
+    const showMore = more || extra.includes(settings.format);
+    const formats = [['mp3', 'MP3', 'abre em tudo'], ['wav', 'WAV', 'para editar'], ['m4a', 'M4A', 'menor, para celular'],
+      ...(showMore ? extra.map((k) => [k, FORMATS[k].label, { flac: 'sem perda', ogg: 'livre', aac: 'para rádio e TV', opus: 'o menor de todos' }[k]]) : [])];
+    const out = [h('h2', { text: 'Converter para qual formato?' }), choices('Formato', formats, settings.format, (v) => set('format', v))];
+    if (known.includes(settings.format)) out.push(h('button', { type: 'button', class: 'more', 'data-key': 'mais', 'aria-expanded': String(showMore), onclick: () => { more = !more; refreshSheet(); }, text: more ? 'Menos formatos' : 'Mais formatos' }));
+    if (!f.lossless && !settings.targetOn) {
+      out.push(h('h3', { text: 'Qualidade' }), choices('Qualidade', [['max', 'Máxima', estimate('max')], ['balanced', 'Equilibrado', estimate('balanced')], ['compact', 'Leve', estimate('compact')],
+        ...(settings.quality === 'custom' ? [['custom', 'Personalizada', `${quantizeKbps(f, settings.customKbps)} kbps`]] : [])], settings.quality, (v) => set('quality', v)));
     }
-  });
-  el.keepMeta.addEventListener('click', () => {
-    settings.keepMetadata = !settings.keepMetadata;
-    afterSettingsChange();
-  });
-}
+    out.push(h('button', { type: 'button', class: 'more', 'data-key': 'opcoes', 'aria-expanded': String(advanced), onclick: () => { advanced = !advanced; refreshSheet(); }, text: advanced ? 'Menos opções' : 'Mais opções' }));
+    if (advanced) {
+      out.push(toggle('Limitar o tamanho', 'A qualidade se ajusta para caber', settings.targetOn && !f.lossless, (v) => set('targetOn', v), 'limite'));
+      if (settings.targetOn && !f.lossless) {
+        out.push(h('label', { class: 'num' }, 'No máximo', h('input', {
+          type: 'number', id: 'targetMB', min: 1, max: 100000, step: 1, inputmode: 'numeric', value: settings.targetMB, 'data-key': 'mb',
+          oninput: (e) => { const v = Math.round(Number(e.target.value)); if (v >= 1 && v <= 100000) { settings.targetMB = v; saveSettings(); showWarn(); } },
+        }), 'MB'));
+      } else if (!f.lossless) {
+        const out2 = h('output', { text: `${quantizeKbps(f, settings.customKbps)} kbps` });
+        out.push(h('label', { class: 'num' }, 'Taxa exata', h('input', {
+          type: 'range', id: 'kbps', min: f.minKbps, max: f.maxKbps, value: settings.customKbps, 'data-key': 'kbps',
+          oninput: (e) => { settings.customKbps = Number(e.target.value); out2.textContent = `${quantizeKbps(f, settings.customKbps)} kbps`; },
+          onchange: () => set('quality', 'custom'),
+        }), out2));
+      }
+      out.push(toggle('Manter título, artista e capa', '', settings.keepMetadata, (v) => set('keepMetadata', v), 'dados'));
+    }
+    out.push(h('p', { class: 'warn', id: 'sheetWarn', hidden: !warnText(), text: warnText() }));
+    return out;
+  };
+  const warnText = () => {
+    for (const e of alive()) {
+      if (!e.meta) continue;
+      try { const n = planFromMeta(e.meta, audioSettings()).notes.find((x) => x.level === 'warn'); if (n) return n.text; } catch (err) { return err.message; }
+    }
+    return '';
+  };
+  const showWarn = () => { const w = document.getElementById('sheetWarn'); w.textContent = warnText(); w.hidden = !w.textContent; };
 
-function afterSettingsChange() {
-  saveSettings();
-  renderPanel();
-  refreshRows();
+  const videoBody = () => {
+    const extra = ['webm', 'mkv'];
+    const showMore = more || extra.includes(settings.video);
+    const out = [h('h2', { text: 'Converter para qual formato?' }),
+      choices('Formato', [['mp4', 'MP4', 'abre em tudo'], ['mov', 'MOV', 'para editar na Apple'], ['som', 'Só o som', 'em MP3'], ...(showMore ? [['webm', 'WebM', 'para sites'], ['mkv', 'MKV', 'para guardar']] : [])], settings.video, (v) => set('video', v)),
+      h('button', { type: 'button', class: 'more', 'data-key': 'mais', 'aria-expanded': String(showMore), onclick: () => { more = !more; refreshSheet(); }, text: showMore ? 'Menos opções' : 'Mais opções' })];
+    if (settings.video !== 'som' && (more || settings.height)) out.push(h('h3', { text: 'Tamanho da imagem' }), choices('Tamanho da imagem', [[0, 'Original'], [1080, '1080p'], [720, '720p'], [480, '480p']], settings.height, (v) => set('height', v), { cols: 4 }));
+    return out;
+  };
+
+  let drawnAs = asVideo();
+  let hadMeta = false;
+  openSheet({
+    entries,
+    title: () => (alive().length === 1 ? alive()[0].name : `${alive().length} arquivos`),
+    sub: () => {
+      const a = alive();
+      const bad = a.find((e) => e.status === 'error');
+      if (bad) return bad.error;
+      const wait = a.find((e) => e.status === 'uploading');
+      if (wait) return wait.note || wait.stage || 'Lendo o arquivo…';
+      const dur = a.reduce((s, e) => s + (e.meta?.duration || 0), 0);
+      return `${clock(dur)}, ${sizeText(a.reduce((s, e) => s + e.size, 0))}`;
+    },
+    progress: () => { const a = alive(); return a.length && a.some((e) => e.status === 'uploading') ? a.reduce((s, e) => s + (e.status === 'uploading' ? e.uploadPct : 1), 0) / a.length : null; },
+    body: () => { drawnAs = asVideo(); return drawnAs ? videoBody() : audioBody(); },
+    action: () => ({
+      label: `Converter para ${asVideo() && settings.video === 'som' ? 'MP3' : wantLabel(wanted(asVideo()))}`,
+      disabled: alive().every((e) => e.status === 'error'),
+      run: () => {
+        const w = wanted(asVideo());
+        for (const e of alive()) {
+          if (e.status === 'error') continue;
+          e.want = w;
+          if (e.status === 'ready') startJob(e); else renderRow(e); // se ainda está chegando, começa sozinho depois
+        }
+        closeSheet();
+        el.listBox.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      },
+    }),
+    update() {
+      const meta = alive().every((e) => e.meta);
+      if (drawnAs !== asVideo() || (meta && !hadMeta)) { hadMeta = meta; refreshSheet(); } else tickSheet();
+    },
+  });
 }
 
 // ---------- Arquivos e envio ----------
 
+const newEntry = (over) => ({
+  localId: ++uid, name: 'audio', size: 0, file: null, status: 'uploading', uploadPct: 0, serverId: null, meta: null,
+  job: null, want: null, error: null, src: 'original', el: null, removed: false, ...over,
+});
+
 function addFiles(list) {
-  const picked = [...list];
-  if (!picked.length) return;
-  for (const file of picked) {
-    const entry = {
-      localId: ++uid, name: file.name || 'audio', size: file.size, file,
-      status: 'uploading', uploadPct: 0, serverId: null, meta: null,
-      job: null, error: null, compareOpen: false, compareSrc: 'original', el: null, removed: false,
-    };
-    if (file.size > MAX_UPLOAD) {
-      entry.status = 'error';
-      entry.error = 'Arquivo maior que o limite de 4 GB.';
-    } else if (file.size === 0) {
-      entry.status = 'error';
-      entry.error = 'Arquivo vazio.';
-    } else {
-      uploadQueue.push(entry);
-    }
+  const added = [];
+  for (const file of list) {
+    const entry = newEntry({ name: file.name || 'audio', size: file.size, file });
+    if (file.size > MAX_UPLOAD) Object.assign(entry, { status: 'error', error: 'Arquivo maior que o limite de 4 GB.' });
+    else if (file.size === 0) Object.assign(entry, { status: 'error', error: 'Arquivo vazio.' });
+    else uploadQueue.push(entry);
     files.set(entry.localId, entry);
+    added.push(entry);
     renderRow(entry);
   }
+  askFormat(added);
   pumpUploads();
-  refreshSummary();
 }
 
 function pumpUploads() {
@@ -253,8 +204,7 @@ function pumpUploads() {
     upload(entry).finally(() => {
       uploading--;
       pumpUploads();
-      refreshSummary();
-    });
+        });
   }
 }
 
@@ -403,23 +353,19 @@ async function uploadResumable(entry) {
 }
 
 // ---------- Google Drive ----------
-// O servidor baixa o arquivo direto do Drive; aqui só acompanhamos o progresso.
 
 function addDriveLinks(text) {
   const links = text.split(/[\s,]+/).filter(Boolean);
   if (!links.length) return false;
-  for (const url of links) {
-    const entry = {
-      localId: ++uid, name: 'Arquivo do Google Drive', size: 0, file: null, driveUrl: url,
-      status: 'uploading', uploadPct: 0, serverId: null, meta: null,
-      job: null, error: null, compareOpen: false, compareSrc: 'original', el: null, removed: false,
-    };
+  const added = links.map((url) => {
+    const entry = newEntry({ name: 'Arquivo do Google Drive', driveUrl: url, stage: 'Abrindo o link…' });
     files.set(entry.localId, entry);
     uploadQueue.push(entry);
     renderRow(entry);
-  }
+    return entry;
+  });
+  askFormat(added);
   pumpUploads();
-  refreshSummary();
   return true;
 }
 
@@ -479,7 +425,6 @@ async function prepareLocal(entry) {
   } catch (err) {
     if (err instanceof MediaError) throw new Permanent(err.message);
     useLocal = false; // o motor não abriu neste aparelho: segue pelo servidor
-    showEngine();
     return sendToServer(entry);
   }
   entry.meta = meta;
@@ -502,9 +447,9 @@ function upload(entry) {
       entry.stage = null;
       entry.note = '';
       entry.status = 'ready';
-      if (!entry.removed) loadPeaks(entry);
-      if (entry.removed) { if (entry.serverId) fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' }); }
-      else if (entry.driveUrl) startJob(entry); // quem cola um link quer o arquivo convertido
+      if (entry.removed) { if (entry.serverId) fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' }); return; }
+      if (entry.meta.hasAudio !== false) loadPeaks(entry);
+      if (entry.want) startJob(entry); // já escolheu o formato enquanto o arquivo chegava
     })
     .catch((err) => {
       if (entry.removed) return;
@@ -539,7 +484,8 @@ async function removeEntry(entry) {
     fetch(`${API}/api/uploads/${entry.uploadId}`, { method: 'DELETE' }).catch(() => {});
     if (entry.file) forgetUpload(fingerprint(entry.file));
   }
-  refreshSummary();
+  refreshList();
+  sheetView()?.update?.();
 }
 
 function clearAll() {
@@ -552,27 +498,25 @@ function isActive(entry) {
   return !!entry.job && (entry.job.status === 'queued' || entry.job.status === 'running');
 }
 
-function canConvert(entry) {
-  if (entry.status !== 'ready' || isActive(entry)) return false;
-  // Já convertido com estas mesmas opções: não refaz.
-  return !(entry.job?.status === 'done' && entry.job.settingsKey === JSON.stringify(apiSettings()));
-}
-
 /** Endereço do áudio original para ouvir. */
 const originalUrl = (entry) => entry.localUrl || (entry.serverId ? `${API}/api/files/${entry.serverId}/audio` : null);
 
-async function startLocalJob(entry, plan, settingsNow, settingsKey) {
+async function startLocalJob(entry, want, plan) {
   const job = {
-    id: `local-${++uid}`, local: true, settingsKey, status: 'queued', progress: 0, speed: null, error: null, plan,
-    outputName: outputName(entry.name, plan.ext, settingsNow), outputSize: null, durationSec: entry.meta.duration,
+    id: `local-${++uid}`, local: true, want, status: 'queued', progress: 0, speed: null, error: null, plan,
+    outputName: want.video ? `${entry.name.replace(/\.[^.]+$/, '')} (convertido).${want.video}` : outputName(entry.name, plan.ext, want.audio),
+    outputSize: null, durationSec: entry.meta.duration,
   };
   if (entry.job?.url) URL.revokeObjectURL(entry.job.url);
   entry.job = job;
   entry.error = null;
   renderRow(entry);
   try {
+    if (want.video && entry.file.size > MAX_VIDEO) throw new Error('Este vídeo é grande demais para converter aqui (limite de 1,5 GB). Se quiser só o som, escolha “Só o som”.');
+    const info = entry.meta.video;
     const blob = await local.convert({
-      file: entry.file, plan,
+      file: entry.file, plan, meta: entry.meta, duration: entry.meta.duration,
+      video: want.video && { info, format: want.video, height: want.height, quality: info.vcodec === 'h264' && !want.height ? 'original' : 'alta', speed: 'equilibrada' },
       needPeaks: () => !entry.peaks,
       onPeaks: (p) => { entry.peaks = p; },
       onUpdate: ({ outSeconds, speed }) => {
@@ -587,23 +531,24 @@ async function startLocalJob(entry, plan, settingsNow, settingsKey) {
     renderRow(entry);
   } catch (err) {
     if (entry.removed) return;
-    if (err instanceof LocalUnavailable) return startServerJob(entry, settingsNow, settingsKey);
+    if (err instanceof LocalUnavailable && want.audio) return startServerJob(entry, want);
     job.status = err.name === 'AbortError' ? 'cancelled' : 'error';
-    job.error = err.message;
+    job.error = err.message.split('\n')[0];
     renderRow(entry);
   }
 }
 
 function startJob(entry) {
-  const settingsNow = apiSettings();
-  const settingsKey = JSON.stringify(settingsNow);
+  const want = entry.want;
+  if (want.video && !entry.meta.video) { entry.job = { status: 'error', want, error: 'Este arquivo não tem imagem para converter em vídeo.' }; return renderRow(entry); }
+  if (want.audio && entry.meta.hasAudio === false) { entry.job = { status: 'error', want, error: 'Este vídeo não tem som.' }; return renderRow(entry); }
   let plan = null;
-  try { plan = planFromMeta(entry.meta, settingsNow); } catch { /* o servidor explica o erro */ }
-  if (useLocal && entry.localUrl && plan && local.supports(plan)) return startLocalJob(entry, plan, settingsNow, settingsKey);
-  return startServerJob(entry, settingsNow, settingsKey);
+  if (want.audio) try { plan = planFromMeta(entry.meta, want.audio); } catch { /* o servidor explica o erro */ }
+  if (want.video || (useLocal && entry.localUrl && plan && local.supports(plan))) return startLocalJob(entry, want, plan);
+  return startServerJob(entry, want);
 }
 
-async function startServerJob(entry, settingsNow, settingsKey) {
+async function startServerJob(entry, want) {
   if (entry.job?.url) URL.revokeObjectURL(entry.job.url);
   entry.job = null;
   try {
@@ -615,8 +560,8 @@ async function startServerJob(entry, settingsNow, settingsKey) {
       entry.status = 'ready';
       if (entry.removed) { fetch(`${API}/api/files/${entry.serverId}`, { method: 'DELETE' }).catch(() => {}); return; }
     }
-    const res = await api(API + '/api/jobs', { method: 'POST', body: { fileId: entry.serverId, settings: settingsNow } });
-    entry.job = { ...res.job, settingsKey };
+    const res = await api(API + '/api/jobs', { method: 'POST', body: { fileId: entry.serverId, settings: want.audio } });
+    entry.job = { ...res.job, want };
     entry.error = null;
   } catch (err) {
     entry.job = null;
@@ -625,12 +570,6 @@ async function startServerJob(entry, settingsNow, settingsKey) {
   }
   renderRow(entry);
   ensurePolling();
-  refreshSummary();
-}
-
-function convertAll() {
-  const targets = [...files.values()].filter(canConvert);
-  for (const entry of targets) startJob(entry);
 }
 
 function ensurePolling() {
@@ -647,13 +586,12 @@ async function pollJobs() {
   await Promise.all(active.map(async (entry) => {
     try {
       const res = await api(`${API}/api/jobs/${entry.job.id}`);
-      entry.job = { ...res.job, settingsKey: entry.job.settingsKey };
+      entry.job = { ...res.job, want: entry.job.want };
     } catch (err) {
       entry.job = { ...entry.job, status: 'error', error: err.message };
     }
     renderRow(entry);
   }));
-  refreshSummary();
 }
 
 async function cancelJob(entry) {
@@ -675,185 +613,102 @@ async function api(url, opts = {}) {
   return data;
 }
 
-// ---------- Renderização ----------
-
-function computePlan(entry) {
-  if (!entry.meta) return null;
-  try {
-    return { plan: planFromMeta(entry.meta, apiSettings()) };
-  } catch (err) {
-    return { error: err.message };
-  }
-}
+// ---------- Lista ----------
 
 function statusFor(entry) {
-  if (entry.status === 'uploading' && entry.stage) return { text: entry.stage, bar: entry.uploadPct, cls: 'muted' };
-  if (entry.status === 'uploading' && entry.driveUrl) {
-    const done = entry.size ? pct(entry.uploadPct) : (entry.received ? fmtMB(entry.received) : '');
-    return { text: entry.note || `Baixando do Drive… ${done}`, bar: entry.uploadPct, cls: entry.note ? 'warn' : 'muted' };
-  }
+  const goal = entry.want ? `, depois converte para ${entry.want.video ? VIDEO_FORMATS[entry.want.video] : FORMATS[entry.want.audio.format].label}` : '';
   if (entry.status === 'uploading') {
-    return { text: entry.note || `Enviando… ${pct(entry.uploadPct)}`, bar: entry.uploadPct, cls: entry.note ? 'warn' : 'muted' };
+    const text = entry.stage || (entry.driveUrl ? `Chegando do Drive… ${pct(entry.uploadPct)}` : `Enviando… ${pct(entry.uploadPct)}`);
+    return { text: entry.note || text + goal, bar: entry.uploadPct, cls: entry.note ? 'warn' : '' };
   }
   if (entry.status === 'error') return { text: entry.error, cls: 'err' };
-
   const job = entry.job;
-  if (!job) {
-    const planned = computePlan(entry);
-    if (planned?.error) return { text: planned.error, cls: 'err' };
-    const plan = planned?.plan;
-    if (!plan) return { text: 'Pronto para converter', cls: 'muted' };
-    const approx = plan.approximate ? '≈ ' : '';
-    if (plan.targetMet === false) {
-      return { text: `Saída ${approx}${fmtMB(plan.estimatedBytes)} · acima da meta`, cls: 'warn' };
-    }
-    return { text: `Pronto · saída ${approx}${fmtMB(plan.estimatedBytes)}`, cls: 'muted' };
-  }
-
+  if (!job) return { text: `${clock(entry.meta.duration)}, ${sizeText(entry.size)}`, cls: '' };
+  const label = wantLabel(job.want);
   switch (job.status) {
-    case 'queued':
-      return { text: 'Na fila', cls: 'muted' };
+    case 'queued': return { text: 'Na fila', cls: '', bar: 0 };
     case 'running': {
       const p = job.progress || 0;
-      let text = `Convertendo ${pct(p)}`;
-      if (job.speed) {
-        text += ` · ${nf.format(job.speed)}×`;
-        const remaining = job.durationSec * (1 - p) / job.speed;
-        if (job.durationSec > 0 && remaining > 1) text += ` · restam ${fmtDur(remaining)}`;
-      }
-      return { text, bar: job.durationSec > 0 ? p : null, cls: '' };
+      const left = job.speed ? (job.durationSec * (1 - p)) / job.speed : 0;
+      return { text: `Convertendo para ${label}… ${pct(p)}${left > 3 ? `, faltam ${fmtDur(left)}` : ''}`, bar: p, cls: '' };
     }
     case 'done': {
-      const delta = (job.outputSize - entry.size) / entry.size;
-      const pctChange = Math.round(Math.abs(delta) * 100);
-      const change = pctChange === 0 ? '0%' : `${delta < 0 ? '−' : '+'}${nfInt.format(pctChange)}%`;
-      return { text: `Concluído · ${fmtMB(job.outputSize)} (${change})`, cls: 'ok' };
+      const change = Math.round((Math.abs(job.outputSize - entry.size) / entry.size) * 100);
+      return { text: `Pronto em ${label}, ${sizeText(job.outputSize)}${change ? ` (${nf.format(change)}% ${job.outputSize < entry.size ? 'menor' : 'maior'})` : ''}`, cls: 'ok' };
     }
-    case 'cancelled':
-      return { text: 'Cancelado', cls: 'muted' };
-    case 'error':
-      return { text: job.error || 'Falha na conversão.', cls: 'err' };
-    default:
-      return { text: '', cls: '' };
+    case 'cancelled': return { text: 'Cancelado', cls: '' };
+    default: return { text: job.error || 'Falha na conversão.', cls: 'err' };
   }
-}
-
-function notesFor(entry) {
-  if (entry.job && entry.job.status === 'done') return entry.job.plan.notes || [];
-  if (entry.job) return [];
-  return computePlan(entry)?.plan?.notes || [];
 }
 
 function renderRow(entry) {
   if (entry.removed) return;
   if (!entry.el) {
     entry.el = el.rowTpl.content.firstElementChild.cloneNode(true);
-    entry.el.dataset.id = entry.localId;
-    bindRow(entry);
-    el.list.append(entry.el);
+    entry.el.querySelector('.remove').addEventListener('click', () => removeEntry(entry));
+    bindPlayer(entry);
+    entry.el.querySelectorAll('[data-src]').forEach((b) => b.addEventListener('click', () => setSrc(entry, b.dataset.src)));
+    el.list.prepend(entry.el);
   }
   const root = entry.el;
-  const nameEl = root.querySelector('.name');
-  nameEl.textContent = entry.name;
-  nameEl.title = entry.name;
-  root.querySelector('.meta').textContent = metaLine(entry);
-  root.querySelector('.play').disabled = !originalUrl(entry) || entry.status === 'error';
-
+  const name = root.querySelector('.name');
+  name.textContent = entry.name;
+  name.title = entry.name;
   const st = statusFor(entry);
-  const statusEl = root.querySelector('.status');
-  statusEl.textContent = st.text;
-  statusEl.className = `status ${st.cls || ''}`;
-
-  const progress = root.querySelector('.progress');
-  const bar = progress.firstElementChild;
-  if (st.bar == null) {
-    const show = entry.job && entry.job.status === 'running';
-    progress.hidden = !show;
-    progress.classList.toggle('indeterminate', show);
-  } else {
-    progress.hidden = false;
-    progress.classList.remove('indeterminate');
-    bar.style.width = `${Math.round(st.bar * 1000) / 10}%`;
-  }
-  if (entry.status === 'uploading') {
-    progress.hidden = false;
-    progress.classList.remove('indeterminate');
-    bar.style.width = `${Math.round(entry.uploadPct * 1000) / 10}%`;
-  }
-
+  const status = root.querySelector('.status');
+  if (status.textContent !== st.text) status.textContent = st.text;
+  status.className = `status ${st.cls}`;
+  const bar = root.querySelector('.progress');
+  bar.hidden = st.bar == null;
+  bar.firstElementChild.style.width = pct(st.bar);
+  root.querySelector('.play').disabled = !canPlay(entry);
+  root.querySelector('.player').hidden = entry.status !== 'ready' || !canPlay(entry);
+  root.querySelector('.seg').hidden = !(entry.job?.status === 'done' && entry.job.want.audio);
   renderActions(entry);
   drawClip(entry);
 
-  const notes = notesFor(entry);
-  const notesEl = root.querySelector('.notes');
-  notesEl.replaceChildren(...notes.map((n) => {
-    const d = document.createElement('p');
-    d.className = `note ${n.level === 'warn' ? 'warn' : ''}`;
-    d.textContent = n.text;
-    return d;
-  }));
-  notesEl.hidden = notes.length === 0;
+  const notes = entry.job?.status === 'done' ? entry.job.plan?.notes || [] : [];
+  const box = root.querySelector('.notes');
+  box.replaceChildren(...notes.map((n) => h('p', { class: n.level === 'warn' ? 'warn' : '', text: n.text })));
+  box.hidden = !notes.length;
 
-  const compare = root.querySelector('.compare');
-  compare.hidden = !(entry.compareOpen && entry.job?.status === 'done');
-  if (!compare.hidden) renderCompareTable(entry);
-
-  refreshSummary();
+  refreshList();
+  if (sheetView()?.entries?.includes(entry)) sheetView().update();
 }
 
 function renderActions(entry) {
-  const key = `${entry.status}|${entry.job?.status || ''}|${entry.compareOpen}|${entry.job?.id || ''}`;
+  const job = entry.job;
+  const key = `${entry.status}|${job?.status || ''}|${job?.id || ''}`;
   if (entry.actionsKey === key) return;
   entry.actionsKey = key;
   // Nova conversão pronta: o player do "Convertido" passa a apontar para ela.
-  if (entry.job?.status === 'done' && entry.compareSrc === 'converted') setCompareSrc(entry, 'converted');
-  const actions = entry.el.querySelector('.actions');
-  const nodes = [];
-  if (entry.status === 'error' && (entry.driveUrl || entry.file) && entry.size <= MAX_UPLOAD) {
-    const b = button('btn', 'Tentar de novo');
-    b.addEventListener('click', () => retryEntry(entry));
-    nodes.push(b);
-  } else if (entry.job && (entry.job.status === 'queued' || entry.job.status === 'running')) {
-    const b = button('btn', 'Cancelar');
-    b.addEventListener('click', () => cancelJob(entry));
-    nodes.push(b);
-  } else if (entry.job?.status === 'done') {
-    const listen = button('btn', entry.compareOpen ? 'Fechar' : 'Comparar', {
-      'aria-pressed': String(entry.compareOpen),
-    });
-    listen.addEventListener('click', () => toggleCompare(entry));
-    const a = document.createElement('a');
-    a.className = 'btn solid';
-    a.href = entry.job.url || `${API}/api/jobs/${entry.job.id}/download`;
-    a.setAttribute('download', entry.job.outputName);
-    a.textContent = 'Baixar';
-    nodes.push(listen, a);
-  } else if (entry.job && (entry.job.status === 'error' || entry.job.status === 'cancelled')) {
-    const b = button('btn', 'Tentar de novo');
-    b.addEventListener('click', () => startJob(entry));
-    nodes.push(b);
-  }
-  actions.replaceChildren(...nodes);
+  if (job?.status === 'done') { if (entry.src === 'converted') setSrc(entry, 'converted'); } else if (entry.src === 'converted') setSrc(entry, 'original');
+  const b = (text, run, go) => h('button', { type: 'button', class: `btn${go ? ' go' : ''}`, text, onclick: run });
+  let nodes = [];
+  if (entry.status === 'error') { if (entry.size <= MAX_UPLOAD && (entry.driveUrl || entry.size)) nodes = [b('Tentar de novo', () => retryEntry(entry))]; }
+  else if (entry.status === 'ready' && !job) nodes = [b('Converter', () => askFormat([entry]), true)];
+  else if (isActive(entry)) nodes = [b('Cancelar', () => cancelJob(entry))];
+  else if (job?.status === 'done') {
+    nodes = [b('Outro formato', () => askFormat([entry])), h('a', { class: 'btn go', href: job.url || `${API}/api/jobs/${job.id}/download`, download: job.outputName, text: `Baixar ${job.want.video ? VIDEO_FORMATS[job.want.video] : FORMATS[job.want.audio.format].label}` })];
+  } else if (job) nodes = [b('Outro formato', () => askFormat([entry])), b('Tentar de novo', () => startJob(entry))];
+  entry.el.querySelector('.actions').replaceChildren(...nodes);
 }
 
-function bindRow(entry) {
-  entry.el.querySelector('.remove').addEventListener('click', () => removeEntry(entry));
-  bindPlayer(entry);
-  const compare = entry.el.querySelector('.compare');
-  compare.querySelectorAll('[data-src]').forEach((b) => {
-    b.addEventListener('click', () => setCompareSrc(entry, b.dataset.src));
-  });
-}
-
-function toggleCompare(entry) {
-  entry.compareOpen = !entry.compareOpen;
-  renderRow(entry);
+function refreshList() {
+  const all = [...files.values()];
+  const done = all.filter((e) => e.job?.status === 'done');
+  el.listBox.hidden = !all.length;
+  document.getElementById('converter').classList.toggle('has-files', all.length > 0);
+  el.listCount.textContent = all.length === 1 ? 'Seu arquivo' : `Seus ${all.length} arquivos`;
+  el.saveAll.hidden = done.length < 2;
+  el.saveAll.textContent = `Baixar os ${done.length} prontos`;
 }
 
 // ---------- Player e forma de onda ----------
 
 const audioOf = (entry) => entry.el.querySelector('audio');
 const lengthOf = (entry) => entry.meta?.duration || 0;
+const canPlay = (entry) => entry.status === 'ready' && !!originalUrl(entry) && entry.meta?.hasAudio !== false;
 
 function loadPeaks(entry) {
   if (entry.localUrl) {
@@ -894,7 +749,7 @@ function clock(sec) {
 
 function togglePlay(entry) {
   const audio = audioOf(entry);
-  if (!audio.getAttribute('src')) setCompareSrc(entry, entry.compareSrc || 'original');
+  if (!audio.getAttribute('src')) setSrc(entry, entry.src);
   if (audio.paused) {
     entry.playing = true;
     audio.play().catch((err) => { if (err.name !== 'AbortError') playFailed(entry); });
@@ -907,9 +762,7 @@ function togglePlay(entry) {
 function playFailed(entry) {
   entry.playing = false;
   if (entry.removed) return;
-  el.alert.textContent = `O navegador não consegue tocar ${entry.name}, mas a conversão funciona normalmente.`;
-  el.alert.hidden = false;
-  setTimeout(() => { el.alert.hidden = true; }, 8000);
+  toast(`O navegador não consegue tocar ${entry.name}, mas a conversão funciona normalmente.`);
 }
 
 function seek(entry, sec) {
@@ -917,7 +770,7 @@ function seek(entry, sec) {
   if (!originalUrl(entry) || !dur) return;
   entry.pos = Math.max(0, Math.min(dur, sec));
   const audio = audioOf(entry);
-  if (!audio.getAttribute('src')) setCompareSrc(entry, entry.compareSrc || 'original');
+  if (!audio.getAttribute('src')) setSrc(entry, entry.src);
   if (audio.readyState >= 1) audio.currentTime = Math.min(entry.pos, audio.duration || entry.pos);
   drawClip(entry);
 }
@@ -972,26 +825,14 @@ function bindPlayer(entry) {
   });
 }
 
-function bindWaves() {
-  const art = artPeaks(260);
-  const paint = () => {
-    drawWave(el.dropArt, { peaks: art, filled: 0.42, head: 0.42, gap: 2.5 });
-    for (const entry of files.values()) drawClip(entry);
-  };
-  new ResizeObserver(paint).observe(el.work);
-  paint();
-}
-
 // Alterna entre original e convertido mantendo a posição e o estado de reprodução.
-function setCompareSrc(entry, which) {
-  entry.compareSrc = which;
+function setSrc(entry, which) {
+  entry.src = which;
   const audio = audioOf(entry);
   const url = which === 'converted' && entry.job?.status === 'done'
     ? entry.job.url || `${API}/api/jobs/${entry.job.id}/audio`
     : originalUrl(entry);
-  entry.el.querySelectorAll('[data-src]').forEach((b) => {
-    b.setAttribute('aria-checked', String(b.dataset.src === entry.compareSrc));
-  });
+  entry.el.querySelectorAll('[data-src]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.src === which)));
   if (audio.getAttribute('src') === url) return;
   entry.loading = true;
   audio.preload = 'metadata';
@@ -999,196 +840,40 @@ function setCompareSrc(entry, which) {
   audio.load();
 }
 
-function renderCompareTable(entry) {
-  const job = entry.job;
-  const m = entry.meta;
-  const p = job.plan;
-  const dl = entry.el.querySelector('.compare-table');
-  const inputExt = (entry.name.match(/\.([^.]+)$/)?.[1] || '?').toUpperCase();
-  const rows = [
-    ['Formato', inputExt, FORMATS[p.format].label],
-    ['Codec', codecName(m), OUT_CODEC[p.format] || (p.lossless ? `PCM ${p.bitDepth || 16} bits` : FORMATS[p.format].label)],
-    ['Taxa', m.lossless ? 'sem perda' : (m.sourceKbps ? `${Math.round(m.sourceKbps)} kbps` : '—'),
-      p.bitrateKbps ? `${p.bitrateKbps} kbps` : 'sem perda'],
-    ['Amostragem', m.sampleRate ? khz(m.sampleRate) : '—', p.sampleRate ? khz(p.sampleRate) : '—'],
-    ['Canais', chText(m.channels), chText(p.channels)],
-    ['Tamanho', fmtMB(entry.size), fmtMB(job.outputSize)],
-  ];
-  const head = [['', 'Original', 'Convertido']].map(([a, b, c]) => [a, b, c]);
-  const nodes = [];
-  for (const [label, a, b] of [...head, ...rows]) {
-    const isHead = label === '' && a === 'Original';
-    const dt = document.createElement('dt');
-    dt.textContent = label;
-    if (isHead) dt.className = 'head';
-    const d1 = document.createElement('dd');
-    d1.textContent = a;
-    const d2 = document.createElement('dd');
-    d2.textContent = b;
-    if (isHead) { d1.className = 'head'; d2.className = 'head'; }
-    nodes.push(dt, d1, d2);
-  }
-  dl.replaceChildren(...nodes);
-}
+// ---------- Utilitários e início ----------
 
-function refreshRows() {
-  for (const entry of files.values()) renderRow(entry);
-  refreshSummary();
-}
-
-function refreshSummary() {
-  const all = [...files.values()];
-  const ready = all.filter(canConvert);
-  const uploadingCount = all.filter((e) => e.status === 'uploading').length;
-
-  el.listHead.hidden = all.length === 0;
-  el.work.classList.toggle('has-files', all.length > 0);
-  el.listCount.textContent = all.length === 1 ? '1 arquivo' : `${all.length} arquivos`;
-
-  el.convert.disabled = ready.length === 0;
-  const done = all.filter((e) => e.job?.status === 'done');
-  const busy = all.some(isActive);
-  el.convert.textContent = ready.length > 1 ? `Converter ${ready.length} arquivos`
-    : ready.length ? 'Converter' : busy ? 'Convertendo…' : done.length ? 'Tudo convertido' : 'Converter';
-  el.saveAll.hidden = done.length < 2;
-  el.saveAll.textContent = `Baixar os ${done.length} prontos`;
-
-  const planned = ready.map((e) => computePlan(e)?.plan).filter(Boolean);
-  const total = planned.reduce((s, p) => s + p.estimatedBytes, 0);
-  const warns = [...new Set(planned.flatMap((p) => p.notes.filter((n) => n.level === 'warn').map((n) => n.text)))].slice(0, 2);
-
-  if (!all.length) {
-    el.summary.replaceChildren();
-    return;
-  }
-  const lines = [];
-  if (planned.length) {
-    const totalIn = ready.reduce((s, e) => s + e.size, 0);
-    lines.push(`<div class="total"><span>Saída estimada</span><strong>${fmtMB(total)}</strong></div>`);
-    lines.push(`<div class="sub">Entrada ${fmtMB(totalIn)} · ${planned.length} ${planned.length === 1 ? 'arquivo pronto' : 'arquivos prontos'}</div>`);
-  } else if (uploadingCount) {
-    lines.push(`<div class="total"><span>Recebendo ${uploadingCount} ${uploadingCount === 1 ? 'arquivo' : 'arquivos'}…</span></div>`);
-  }
-  for (const w of warns) {
-    const safe = w.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    lines.push(`<p class="warn-line">${safe}</p>`);
-  }
-  el.summary.innerHTML = lines.join('');
-}
-
-function metaLine(entry) {
-  const m = entry.meta;
-  if (!m) {
-    return [entry.name.match(/\.([^.]+)$/)?.[1]?.toUpperCase(), entry.size ? fmtSize(entry.size) : null].filter(Boolean).join(' · ');
-  }
-  const parts = [
-    codecName(m),
-    m.sampleRate ? khz(m.sampleRate) : null,
-    chText(m.channels),
-    m.lossless ? 'sem perda' : (m.sourceKbps ? `${Math.round(m.sourceKbps)} kbps` : null),
-    fmtDur(m.duration),
-    fmtSize(entry.size),
-  ];
-  return parts.filter(Boolean).join(' · ');
-}
-
-// ---------- Utilitários ----------
-
-function pct(x) {
-  return `${Math.round((x || 0) * 100)}%`;
-}
+const pct = (x) => `${Math.floor((x || 0) * 100)}%`;
 
 function fmtDur(sec) {
-  if (!Number.isFinite(sec) || sec < 0) return '—';
   const s = Math.round(sec);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const r = s % 60;
-  if (h > 0) return `${h} h ${String(m).padStart(2, '0')} min`;
-  if (m > 0) return `${m}:${String(r).padStart(2, '0')}`;
-  return `${r} s`;
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.ceil(s / 60)} min`;
+  return `${Math.floor(s / 3600)} h ${Math.ceil((s % 3600) / 60)} min`;
 }
 
-function fmtSize(bytes) {
-  return fmtMB(bytes);
-}
-
-function khz(hz) {
-  return `${nf.format(hz / 1000)} kHz`;
-}
-
-function chText(n) {
-  if (n === 1) return 'mono';
-  if (n === 2) return 'estéreo';
-  return `${n} canais`;
-}
-
-function codecName(m) {
-  if (!m) return '—';
-  if (m.codec?.startsWith('pcm_')) return `PCM ${m.bitDepth || 16} bits`;
-  return CODEC_NAMES[m.codec] || (m.codec || '').toUpperCase();
-}
-
-// ---------- Eventos gerais ----------
-
-function bindDrop() {
-  let depth = 0;
-  const on = (v) => el.drop.classList.toggle('over', v);
-  el.input.addEventListener('change', () => {
-    addFiles(el.input.files);
-    el.input.value = '';
-  });
-  el.drop.addEventListener('dragenter', (e) => { e.preventDefault(); depth++; on(true); });
-  el.drop.addEventListener('dragover', (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
-  el.drop.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) on(false); });
-  el.drop.addEventListener('drop', (e) => {
-    e.preventDefault();
-    depth = 0;
-    on(false);
-    addFiles(e.dataTransfer.files);
-  });
-  // Solta fora da área também conta, e evita que o navegador abra o arquivo.
-  window.addEventListener('dragover', (e) => e.preventDefault());
-  window.addEventListener('drop', (e) => {
-    e.preventDefault();
-    if (!el.drop.contains(e.target)) addFiles(e.dataTransfer.files);
-  });
-}
-
-let serverHealth = null;
-function showEngine() {
-  const ok = useLocal || serverHealth?.ok;
-  el.engine.classList.toggle('ok', !!ok);
-  el.engine.classList.toggle('err', !ok && !!serverHealth);
-  if (engineStatus) el.engineText.textContent = engineStatus;
-  else if (useLocal) el.engineText.textContent = 'Converte no seu navegador';
-  else if (ok) el.engineText.textContent = `FFmpeg ${serverHealth.version} · ${onThisMachine ? 'processamento local' : 'servidor pronto'}`;
-  else if (serverHealth) el.engineText.textContent = serverHealth.error;
-  const tagline = $('#tagline');
-  if (useLocal) tagline.textContent = 'A conversão roda no seu navegador. Links do Drive (e a saída em Opus) passam pelo servidor e são apagados depois. Os originais nunca são alterados.';
-  else if (!onThisMachine) tagline.textContent = 'Os arquivos vão para o servidor só para converter e são apagados em até 6 horas. Os originais nunca são alterados.';
-}
-
-async function checkEngine() {
-  showEngine();
-  try {
-    serverHealth = await api(API + '/api/health'); // também acorda o servidor, para o Drive responder rápido
-  } catch (err) {
-    serverHealth = { ok: false, error: err.message || 'FFmpeg indisponível' };
+function showTab() {
+  const cutting = location.hash === '#cortar';
+  $('#converter').hidden = cutting;
+  $('#cortar').hidden = !cutting;
+  for (const [id, on] of [['#navConverter', !cutting], ['#navCortar', cutting]]) {
+    if (on) $(id).setAttribute('aria-current', 'page'); else $(id).removeAttribute('aria-current');
   }
-  showEngine();
+  closeSheet();
+  toast('');
+  scrollTo(0, 0);
+  for (const e of files.values()) drawClip(e);
 }
 
 function init() {
-  bindPanel();
-  bindDrop();
-  bindWaves();
-  renderPanel();
-  el.convert.addEventListener('click', convertAll);
+  bindHand($('#converter'), addFiles);
+  window.addEventListener('hashchange', showTab);
+  showTab();
+  new ResizeObserver(() => { for (const e of files.values()) drawClip(e); }).observe(el.list);
   el.clearAll.addEventListener('click', clearAll);
   el.saveAll.addEventListener('click', async () => {
-    for (const a of el.list.querySelectorAll('a[download]')) {
-      a.click();
+    for (const e of files.values()) {
+      if (e.job?.status !== 'done') continue;
+      saveUrl(e.job.url || `${API}/api/jobs/${e.job.id}/download`, e.job.outputName);
       await new Promise((r) => setTimeout(r, 400)); // o navegador descarta downloads disparados juntos
     }
   });
@@ -1197,8 +882,8 @@ function init() {
     if (addDriveLinks(el.driveUrl.value)) el.driveUrl.value = '';
     else el.driveUrl.focus();
   });
-  checkEngine();
-  refreshSummary();
+  window.addEventListener('beforeunload', (e) => { if ([...files.values()].some((x) => isActive(x) && x.job.local)) e.preventDefault(); });
+  fetch(`${API}/api/health`).catch(() => {}); // acorda o servidor, para o Drive responder rápido
 }
 
 init();

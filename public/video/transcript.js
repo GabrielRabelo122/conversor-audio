@@ -1,7 +1,7 @@
 // Funções puras sobre a transcrição: fins de frase, trecho de cada take, título por palavras-chave.
 // Segmento: { start, end, text } em segundos.
 
-const STOP = new Set(`
+export const STOP = new Set(`
 a o as os um uma uns umas de do da dos das em no na nos nas por para pra com sem sob sobre entre
 e ou mas que se não nao sim já ja é eh ele ela eles elas você voce vocês voces eu nós nos me te lhe
 seu sua seus suas meu minha meus minhas nosso nossa dele dela deles delas isso isto isso aquilo esse essa
@@ -167,4 +167,13 @@ export function slugify(s, max = 40) {
     .replace(/^-+|-+$/g, '')
     .slice(0, max)
     .replace(/-+$/g, '');
+}
+
+/** Título de um corte: a primeira frase dita nele, encurtada sem partir palavra. */
+export function firstPhrase(words, max = 52) {
+  const text = dedupeRepeats(words.map((w) => cleanSpeech(w.text)).filter(Boolean).join(' '));
+  const parts = text.split(/(?<=[.!?…])\s+/);
+  const t = (parts.find((p) => p.split(' ').length >= 3) || text).replace(/[.,;:…]+$/, '');
+  if (t.length <= max) return t;
+  return `${t.slice(0, max + 1).replace(/\s+\S*$/, '').replace(/[.,;:]+$/, '')}…`;
 }

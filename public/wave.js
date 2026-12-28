@@ -43,15 +43,6 @@ export function drawWave(canvas, { peaks, filled = 0, head = null, gap = 1, colo
   }
 }
 
-/** Onda decorativa da tela inicial: sempre a mesma, com cara de fala (frases e pausas). */
-export function artPeaks(n) {
-  return Array.from({ length: n }, (_, i) => {
-    const phrase = Math.max(0, Math.sin(i * 0.085 + Math.sin(i * 0.021) * 2)) ** 0.6;
-    const syllable = 0.45 + 0.55 * Math.abs(Math.sin(i * 0.9) * Math.sin(i * 0.37 + 1));
-    return 1 + 99 * phrase * syllable;
-  });
-}
-
 /** Picos (0..100) de um PCM já em memória. */
 export function pcmPeaks(pcm, bins = 1600) {
   const n = Math.min(bins, pcm.length);

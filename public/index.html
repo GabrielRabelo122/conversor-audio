@@ -4,154 +4,90 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#17181a">
-  <meta name="description" content="Converta e comprima áudios, do computador ou por link do Google Drive.">
-  <title>Conversor de Áudio</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23232528'/%3E%3Cpath d='M8 13v6M12 9v14M20 11v10M24 14v4' stroke='%2346c793' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M16 5v22' stroke='%23ff6a3d' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+  <meta name="theme-color" content="#12373e">
+  <meta name="description" content="Ferramentas da comunicação da Igreja Presbiteriana Conviva: converter áudio e vídeo e fazer cortes com legenda.">
+  <title>Comunicação Conviva</title>
+  <link rel="icon" href="/brand/icon.png" type="image/png">
   <link rel="preload" href="/vendor/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <div class="app">
-    <header class="top">
-      <div class="brand">
-        <svg class="mark" viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><path class="wave" d="M6 13v6M11 8v16M21 10v12M26 14v4"/><path class="needle" d="M16 4v24"/></svg>
-        <h1>Conversor de Áudio</h1>
+  <header>
+    <a class="brand" href="/"><img src="/brand/logo.webp" alt="Igreja Presbiteriana Conviva" width="700" height="334"><strong>Comunicação Conviva</strong></a>
+    <nav aria-label="Ferramentas">
+      <a href="#converter" id="navConverter" aria-current="page">Converter áudio ou vídeo</a>
+      <a href="#cortar" id="navCortar">Cortar vídeo</a>
+    </nav>
+  </header>
+  <p class="alert" id="alert" role="alert" hidden></p>
+
+  <main id="converter">
+    <section class="home">
+      <div class="hand">
+        <img src="/brand/hand.webp" alt="" width="1433" height="684">
+        <div>
+          <h1>Solte aqui<br>o áudio ou vídeo</h1>
+          <label class="pick">Escolher arquivo<input type="file" id="fileInput" class="vh" multiple accept="audio/*,video/*,.mp3,.wav,.aac,.flac,.ogg,.oga,.opus,.m4a,.mp4,.mov,.mkv,.webm"></label>
+        </div>
       </div>
-      <nav class="nav" aria-label="Ferramentas">
-        <a href="/" aria-current="page">Áudio</a>
-        <a href="/video.html">Vídeo</a>
-      </nav>
-      <div class="engine" id="engine" role="status">
-        <span class="dot" aria-hidden="true"></span><span id="engineText">Verificando FFmpeg…</span>
+      <form class="link" id="driveForm" novalidate>
+        <input id="driveUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-label="Link do Google Drive" placeholder="ou cole o link do Google Drive">
+        <button class="btn go">Continuar</button>
+      </form>
+      <p class="hint">Depois você escolhe o formato.</p>
+    </section>
+    <section class="list" id="listBox" aria-label="Arquivos" hidden>
+      <div class="line"><h2 id="listCount"></h2><div class="acts"><button type="button" class="btn" id="clearAll">Limpar lista</button><button type="button" class="btn go" id="saveAll" hidden></button></div></div>
+      <ul id="files"></ul>
+    </section>
+  </main>
+
+  <main id="cortar" hidden>
+    <section class="home" id="cutHome">
+      <div class="hand low">
+        <img src="/brand/hand.webp" alt="" width="1433" height="684">
+        <div>
+          <h1>Solte aqui o vídeo</h1>
+          <p>Se tiver o áudio da mesa de som,<br>solte os dois juntos</p>
+          <label class="pick">Escolher arquivos<input type="file" id="cutInput" class="vh" multiple accept="video/*,audio/*,.mkv,.mov,.mp4"></label>
+        </div>
       </div>
-    </header>
+      <form class="two" id="cutForm" novalidate>
+        <p>ou cole os links do Google Drive</p>
+        <label>Link do vídeo<input id="cutVideoUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="drive.google.com/…"></label>
+        <label><span>Link do áudio da mesa <i>se tiver</i></span><input id="cutAudioUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="drive.google.com/…"></label>
+        <button class="btn go full">Continuar</button>
+      </form>
+    </section>
+    <section id="cutWork" aria-label="Cortes" hidden></section>
+  </main>
 
-    <main class="layout">
-      <section class="work" id="work" aria-label="Arquivos">
-        <label class="drop" id="drop" for="fileInput">
-          <input id="fileInput" type="file" multiple class="vh"
-            accept=".mp3,.wav,.aac,.flac,.ogg,.oga,.opus,.m4a,.mp4,.mov,audio/*,video/mp4,video/quicktime">
-          <canvas class="drop-art" id="dropArt" aria-hidden="true"></canvas>
-          <span class="drop-text">
-            <strong class="drop-title">Solte seus áudios aqui</strong>
-            <span class="drop-sub">ou <span class="link-like">escolha no aparelho</span></span>
-            <span class="drop-formats">MP3, WAV, AAC, FLAC, OGG, OPUS e M4A. Até 4 GB por arquivo.</span>
-          </span>
-        </label>
-
-        <form class="drive" id="driveForm" novalidate>
-          <label for="driveUrl">Link do Google Drive</label>
-          <div class="drive-row">
-            <input id="driveUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false"
-              placeholder="https://drive.google.com/file/d/…" aria-describedby="driveHint">
-            <button type="submit" class="btn">Baixar e converter</button>
-          </div>
-          <p class="hint" id="driveHint">O arquivo precisa estar como “Qualquer pessoa com o link”. A conversão começa sozinha, com as opções escolhidas.</p>
-        </form>
-
-        <div class="list-head" id="listHead" hidden>
-          <span id="listCount"></span>
-          <span class="list-actions">
-            <button type="button" class="btn" id="saveAll" hidden></button>
-            <button type="button" class="ghost" id="clearAll">Limpar lista</button>
-          </span>
-        </div>
-        <p class="alert" id="alert" role="alert" hidden></p>
-        <ul class="files" id="files"></ul>
-        <p class="fine" id="tagline">Seus arquivos não saem do seu computador. Os originais nunca são alterados.</p>
-      </section>
-
-      <aside class="inspector" aria-label="Configurações">
-        <div class="inspector-body">
-        <div class="group">
-          <h2>Formato de saída</h2>
-          <div class="chips formats" id="formats" role="radiogroup" aria-label="Formato de saída"></div>
-        </div>
-
-        <div class="group">
-          <h2>Qualidade</h2>
-          <div class="options" id="qualities" role="radiogroup" aria-label="Qualidade"></div>
-          <div class="custom" id="customBox" hidden>
-            <label for="kbps" class="custom-label">Taxa de bits <output id="kbpsOut" for="kbps"></output></label>
-            <input id="kbps" type="range" step="1">
-          </div>
-          <p class="hint" id="losslessHint" hidden>Formato sem perda: a qualidade é a do original.</p>
-        </div>
-
-        <div class="group">
-          <div class="row">
-            <h2>Tamanho alvo</h2>
-            <button type="button" class="switch" id="targetOn" role="switch" aria-checked="false" aria-label="Limitar tamanho de saída">
-              <span></span>
-            </button>
-          </div>
-          <div class="target" id="targetBox" hidden>
-            <div class="chips" id="targetChips"></div>
-            <label class="field">
-              <input id="targetMB" type="number" min="1" max="100000" step="1" inputmode="numeric" aria-label="Tamanho alvo em MB">
-              <span>MB</span>
-            </label>
-          </div>
-          <p class="hint">MB decimal (1 MB = 1 000 000 bytes). Com tamanho alvo, a taxa é calculada automaticamente pela duração.</p>
-        </div>
-
-        <div class="group row">
-          <div>
-            <h2>Manter metadados</h2>
-            <p class="hint">Título, artista, álbum e capa.</p>
-          </div>
-          <button type="button" class="switch on" id="keepMeta" role="switch" aria-checked="true" aria-label="Manter metadados">
-            <span></span>
-          </button>
-        </div>
-
-        </div>
-        <div class="dock">
-          <div class="summary" id="summary"></div>
-          <button type="button" class="primary" id="convert" disabled>Converter</button>
-        </div>
-      </aside>
-    </main>
-  </div>
+  <footer id="tagline">Tudo é feito no seu aparelho. Links do Drive (e a saída em Opus) passam pelo servidor e são apagados depois.</footer>
+  <dialog id="sheet" autofocus aria-labelledby="sheetTitle"></dialog>
 
   <template id="rowTemplate">
     <li class="file">
-      <div class="file-top">
+      <div class="line">
+        <div class="file-id"><b class="name"></b><small class="status" role="status"></small></div>
+        <div class="acts actions"></div>
+      </div>
+      <div class="player">
         <button type="button" class="play" aria-label="Ouvir" disabled></button>
-        <div class="file-id">
-          <div class="name"></div>
-          <div class="meta"></div>
-        </div>
-        <div class="clock" hidden></div>
-        <button type="button" class="icon remove" aria-label="Remover arquivo" title="Remover">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
-        </button>
+        <div class="clip" role="slider" aria-label="Posição no áudio" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" tabindex="-1"><canvas></canvas></div>
+        <span class="clock" hidden></span>
       </div>
-      <div class="clip" role="slider" aria-label="Posição no áudio" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" tabindex="-1">
-        <canvas></canvas>
-        <div class="progress" hidden><span></span></div>
-      </div>
-      <div class="file-bottom">
-        <div class="status" role="status"></div>
-        <div class="actions"></div>
+      <div class="bar progress" hidden><i></i></div>
+      <div class="seg" role="group" aria-label="Qual áudio ouvir" hidden>
+        <button type="button" data-src="original" aria-pressed="true">Original</button><button type="button" data-src="converted" aria-pressed="false">Convertido</button>
       </div>
       <div class="notes" hidden></div>
-      <div class="compare" hidden>
-        <div class="compare-head">
-          <div class="seg" role="radiogroup" aria-label="Qual áudio ouvir">
-            <button type="button" data-src="original" role="radio" aria-checked="true">Original</button>
-            <button type="button" data-src="converted" role="radio" aria-checked="false">Convertido</button>
-          </div>
-          <span class="compare-hint">Aperte play e alterne: a posição é mantida.</span>
-        </div>
-        <dl class="compare-table"></dl>
-      </div>
+      <button type="button" class="x remove" aria-label="Remover arquivo">×</button>
       <audio preload="none"></audio>
     </li>
   </template>
 
   <script src="/config.js"></script>
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/video/cut-app.js"></script>
 </body>
 </html>

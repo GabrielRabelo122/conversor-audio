@@ -1,3 +1,4 @@
+import { boundThreads } from '../public/video/engine.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildConvertArgs, buildRemuxArgs, canRemux, CONVERT_FORMATS } from '../public/video/pipeline.js';
@@ -35,4 +36,10 @@ test('Original troca só o contêiner quando o vídeo já é H.264', () => {
 
 test('nenhum formato de vídeo usa Opus, que derruba a aba neste motor', () => {
   for (const format of Object.keys(CONVERT_FORMATS)) assert.ok(!buildConvertArgs({ input: 'a', out: 'b', format }).includes('libopus'));
+});
+
+test('threads limitadas em qualquer computador: o motor trava se passar de 32', () => {
+  const args = boundThreads(['-v', 'error', '-i', 'v', '-ss', '1', '-i', 'som', '-i', 'logo', '-c:v', 'libx264', '-y', 'saida.mp4'], 64);
+  assert.equal(args.join(' '), '-filter_threads 2 -filter_complex_threads 2 -v error -threads 2 -i v -ss 1 -threads 2 -i som -threads 2 -i logo -c:v libx264 -y -threads 8 saida.mp4');
+  assert.equal(boundThreads(['-i', 'a', 'b'], undefined).at(-2), '4');
 });

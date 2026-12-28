@@ -158,3 +158,80 @@ export function planTakes(duration, { pauses = [], keyframes = [], sentenceEnds 
   if (g) return { takes: g, mode: 'exato' };
   return { takes: [{ start: 0, end: duration, reencode: false }], mode: 'unico' };
 }
+
+/**
+ * Escolhe n trechos soltos do vídeo para postar. Prefere fala contínua (nem música, nem silêncio),
+ * com começo e fim numa pausa, e espalha os cortes pelo vídeo. avoid: trechos que não podem repetir.
+ */
+export function pickCuts(duration, { n = 5, min = 30, max = 60, pauses = [], pcm = null, sr = 8000, avoid = [] } = {}) {
+  if (!(duration > 0)) return [];
+  if (duration <= max && !avoid.length && n === 1) return [{ start: 0, end: duration }];
+  if (duration < min) return avoid.length ? [] : [{ start: 0, end: duration }];
+  // Volume médio por segundo, para dar preferência aos momentos de mais energia.
+  const loud = [0];
+  if (pcm) {
+    for (let s = 0; (s + 1) * sr <= pcm.length; s++) {
+      let e = 0;
+      for (let i = s * sr; i < (s + 1) * sr; i += 4) e += pcm[i] * pcm[i];
+      loud.push(loud[s] + Math.sqrt((e * 4) / sr));
+    }
+  }
+  const mean = loud.length > 1 ? loud.at(-1) / (loud.length - 1) || 1 : 1;
+  const energy = (a, b) => {
+    if (loud.length < 3) return 1;
+    const i = Math.min(loud.length - 2, Math.floor(a)); const j = Math.min(loud.length - 1, Math.max(i + 1, Math.round(b)));
+    return (loud[j] - loud[i]) / (j - i) / mean;
+  };
+  const ps = [...pauses].sort((a, b) => a.start - b.start);
+  const cands = [];
+  const add = (start, end, before, after, inner) => {
+    const len = end - start;
+    const quiet = inner.reduce((s, p) => s + p.end - p.start, 0) / len;
+    const longest = inner.reduce((m, p) => Math.max(m, p.end - p.start), 0);
+    const perMin = (inner.length / len) * 60;
+    let score = Math.min(1, before / 0.8) + Math.min(1, after / 0.8);
+    score += perMin < 4 ? -2 : perMin > 60 ? -1 : 1; // música quase não tem pausa; fala tem
+    score -= Math.max(0, quiet - 0.3) * 4 + Math.max(0, longest - 2);
+    score += Math.max(-1, Math.min(1, (energy(start, end) - 1) * 1.5));
+    cands.push({ start: +start.toFixed(3), end: +end.toFixed(3), score });
+  };
+  const starts = [{ t: 0, len: 0.4, i: -1 }, ...ps.map((p, i) => ({ t: Math.max(p.start, p.end - 0.15), len: p.end - p.start, i }))];
+  for (const s of starts) {
+    for (let j = s.i + 1; j < ps.length; j++) {
+      const end = Math.min(ps[j].end, ps[j].start + 0.3);
+      if (end - s.t > max) break;
+      if (end - s.t >= min) add(s.t, end, s.len, ps[j].end - ps[j].start, ps.slice(s.i + 1, j));
+    }
+    if (duration - s.t >= min && duration - s.t <= max) add(s.t, duration, s.len, 0.4, ps.slice(s.i + 1));
+  }
+  // Reserva: vídeo sem pausas claras. A grade só entra onde não houver coisa melhor.
+  const mid = Math.min(max, (min + max) / 2);
+  for (let t = 0; t + min <= duration; t += Math.max(1, mid / 4)) cands.push({ start: +t.toFixed(3), end: +Math.min(duration, t + mid).toFixed(3), score: -6 });
+  cands.sort((a, b) => b.score - a.score);
+
+  const out = [];
+  const free = (c) => [...out, ...avoid].every((o) => c.end <= o.start + 0.5 || c.start >= o.end - 0.5);
+  const zone = duration / n;
+  for (let z = 0; z < n; z++) {
+    const c = cands.find((x) => { const m = (x.start + x.end) / 2; return m >= z * zone && m < (z + 1) * zone && free(x); });
+    if (c && c.score > -4) out.push(c);
+  }
+  for (const c of cands) { if (out.length >= n) break; if (free(c)) out.push(c); }
+  return out.sort((a, b) => a.start - b.start).map(({ start, end }) => ({ start, end }));
+}
+
+/**
+ * Leva o fim do corte para o fim de uma frase, sem passar de max nem de limit.
+ * words: palavras com tempos do vídeo, transcritas até um pouco depois do fim planejado.
+ */
+export function endOnSentence(cut, words, { min, max, limit = Infinity }) {
+  let best = null;
+  words.forEach((w, i) => {
+    if (!/[.!?…]["”’)]*$/.test(w.text)) return;
+    const end = Math.min(w.end + 0.35, words[i + 1]?.start ?? Infinity, limit);
+    const len = end - cut.start;
+    if (end < w.end - 0.05 || len < min * 0.8 || len > max + 3) return;
+    if (!best || Math.abs(end - cut.end) < Math.abs(best - cut.end)) best = end;
+  });
+  return best == null ? cut : { ...cut, end: +best.toFixed(3) };
+}

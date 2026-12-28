@@ -2,13 +2,14 @@
 // O modelo é baixado do Hugging Face na primeira vez e fica no cache do navegador.
 import { pipeline, env } from '../vendor/transformers/transformers.bundle.js';
 
-const MODEL = 'onnx-community/whisper-small';
+const MODEL = 'onnx-community/whisper-small_timestamped';
 const post = (m, transfer) => self.postMessage(m, transfer || []);
 
 env.allowLocalModels = false;
 env.useBrowserCache = true;
 env.backends.onnx.wasm.wasmPaths = new URL('../vendor/transformers/', import.meta.url).href;
-env.backends.onnx.wasm.numThreads = 1; // sem isolamento entre origens o ORT roda em uma thread
+// Com a página isolada dá para usar vários núcleos; sem isso, o ORT só roda em uma thread.
+env.backends.onnx.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
 
 let asr = null;
 let loading = null;
@@ -40,7 +41,7 @@ self.onmessage = async (ev) => {
       const out = await m(d.audio, {
         language: 'portuguese',
         task: 'transcribe',
-        return_timestamps: true,
+        return_timestamps: 'word',
         chunk_length_s: 30,
         stride_length_s: 5,
       });

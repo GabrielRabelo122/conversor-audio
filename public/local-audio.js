@@ -2,6 +2,8 @@
 // Se o motor não carregar ou falhar, quem chama usa o servidor.
 import { Engine, parseProgressTime } from './video/engine.js';
 import { describeAudio, encodeArgs } from '/shared/media.js';
+import { convertVideo } from './video/pipeline.js';
+import { canSplit, planParts, partArgs, sliceFrames } from './mp3-parts.js';
 import { pcmPeaks } from '/wave.js';
 
 const PEAK_RATE = 4000;
@@ -15,6 +17,7 @@ export function createLocalAudio({ onStatus }) {
   let current = null;  // conversão em andamento
   let waves = [];      // arquivos à espera da forma de onda
   let waving = null;
+  let helpers = [];    // motores extras da conversão em paralelo
 
   const peaksArgs = ['-map', '0:a:0', '-vn', '-ac', '1', '-ar', String(PEAK_RATE), '-c:a', 'pcm_s16le', '-f', 's16le', '/onda'];
 
@@ -31,7 +34,14 @@ export function createLocalAudio({ onStatus }) {
   async function describe(file) {
     const m = await engine.mount(file).catch((err) => { throw new LocalUnavailable(err.message); });
     try {
-      return await describeAudio(async (args) => (await engine.probe([...args, m.path])).text);
+      const run = async (args) => (await engine.probe([...args, m.path])).text;
+      const j = JSON.parse((await run(['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams'])) || '{}');
+      const v = j.streams?.find((s) => s.codec_type === 'video' && s.disposition?.attached_pic !== 1);
+      if (!v) return await describeAudio(run);
+      const audio = j.streams.some((s) => s.codec_type === 'audio');
+      const meta = audio ? await describeAudio(run) : { duration: Number(j.format?.duration) || 0 };
+      const acodec = j.streams.find((s) => s.codec_type === 'audio')?.codec_name;
+      return { ...meta, hasAudio: audio, video: { vcodec: v.codec_name, acodec, width: v.width, height: v.height } };
     } finally {
       await engine.unmount(m.dir);
     }
@@ -59,7 +69,7 @@ export function createLocalAudio({ onStatus }) {
   function cancel(file) {
     const i = queue.findIndex((q) => q.file === file);
     if (i >= 0) queue.splice(i, 1)[0].reject(new DOMException('Cancelado', 'AbortError'));
-    if (current?.file === file) { current.cancelled = true; engine.cancel(); }
+    if (current?.file === file) { current.cancelled = true; for (const h of helpers) h.cancel(); engine.cancel(); }
     if (waving?.file === file) { waving.stopped = true; engine.cancel(); }
     dropPeaks(file);
   }
@@ -91,7 +101,71 @@ export function createLocalAudio({ onStatus }) {
     pump();
   }
 
+  async function runVideo(job) {
+    const t0 = performance.now();
+    const bytes = await convertVideo(engine, job.file, job.video, {
+      duration: job.duration,
+      onProgress: (f) => job.onUpdate({ outSeconds: f * job.duration, speed: (f * job.duration) / ((performance.now() - t0) / 1000) }),
+    });
+    return new Blob([bytes], { type: { webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska' }[job.video.format] || 'video/mp4' });
+  }
+
+  /** MP3 em vários núcleos: cada motor faz um pedaço e os quadros são emendados sem costura. */
+  async function runParts(job, count) {
+    const parts = planParts(job.duration, job.plan.sampleRate, count);
+    const done = parts.map(() => 0);
+    const t0 = performance.now();
+    helpers = parts.map(() => new Engine());
+    try {
+      const chunks = await Promise.all(parts.map(async (part, i) => {
+        const e = helpers[i];
+        const m = await e.mount(job.file);
+        const r = await e.exec(['-v', 'error', '-stats', '-y', ...partArgs(job.plan, part, m.path, '/parte.mp3')], {
+          onLine: (line) => {
+            const t = parseProgressTime(line);
+            if (t == null) return;
+            done[i] = t;
+            const sum = done.reduce((a, b) => a + b, 0);
+            job.onUpdate({ outSeconds: sum, speed: sum / ((performance.now() - t0) / 1000) });
+          },
+        });
+        if (r.code !== 0) throw new Error(r.log.slice(-300));
+        return sliceFrames(await e.readFile('/parte.mp3'), part);
+      }));
+      for (const h of helpers) h.cancel();
+      const all = new Uint8Array(chunks.reduce((s, c) => s + c.length, 0));
+      let at = 0;
+      for (const c of chunks) { all.set(c, at); at += c.length; }
+      // Junta capa e informações do original, sem recodificar.
+      const m = await engine.mount(job.file);
+      try {
+        await engine.writeFile('/partes.mp3', all);
+        const r = await engine.exec(['-v', 'error', '-y', '-i', '/partes.mp3', '-i', m.path, '-map', '0:a:0',
+          ...(job.plan.keepCover ? ['-map', '1:v:0?', '-disposition:v:0', 'attached_pic'] : []),
+          '-map_metadata', job.plan.keepMetadata ? '1' : '-1', '-c', 'copy', '-id3v2_version', '3', '-f', 'mp3', '/saida.mp3']);
+        if (r.code !== 0) throw new Error(r.log.slice(-300));
+        return new Blob([await engine.readFile('/saida.mp3')], { type: 'audio/mpeg' });
+      } finally {
+        await engine.deleteFile('/partes.mp3');
+        await engine.deleteFile('/saida.mp3');
+        await engine.unmount(m.dir);
+      }
+    } finally {
+      for (const h of helpers) h.cancel();
+      helpers = [];
+    }
+  }
+
   async function run(job) {
+    if (job.video) return runVideo(job);
+    const count = canSplit(job.plan, job.meta, navigator.hardwareConcurrency || 1);
+    if (count) {
+      try {
+        return await runParts(job, count);
+      } catch (err) {
+        if (job.cancelled) throw err; // senão, segue pelo caminho simples
+      }
+    }
     let m;
     try { m = await engine.mount(job.file); } catch (err) { throw new LocalUnavailable(err.message); }
     const out = `/saida.${job.plan.ext}`;

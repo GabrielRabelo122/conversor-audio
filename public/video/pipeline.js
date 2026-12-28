@@ -1,5 +1,6 @@
 // Operações de vídeo montadas sobre o Engine (FFmpeg no navegador).
 import { parseProgressTime } from './engine.js';
+import { logoSpot } from './captions.js';
 
 const SR = 8000;
 const COPY_CODECS = new Set(['h264', 'hevc', 'av1', 'vp9', 'mpeg4']);
@@ -160,6 +161,75 @@ export async function exportTake(engine, videoFile, goodFile, take, sync, { onPr
       onLine: (line) => { const t = parseProgressTime(line); if (t != null && onProgress) onProgress(Math.min(1, t / dur)); },
     });
     if (r.code !== 0) throw new Error('O ffmpeg não conseguiu gerar este trecho.\n' + r.log.split('\n').slice(-6).join('\n'));
+    return await engine.readFile(out);
+  } finally {
+    await engine.deleteFile(out);
+    if (mg) await engine.unmount(mg.dir);
+    await engine.unmount(mv.dir);
+  }
+}
+
+/**
+ * Argumentos de um corte pronto para postar: enquadra, põe o logo e a legenda, troca o som se houver áudio da mesa.
+ * vertical: 1080x1920 (Instagram); senão 16:9 (YouTube). frame: 0 (esquerda) a 1 (direita).
+ */
+export function buildCutArgs({ video, good, sync, start, end, vertical, frame = 0.5, info = {}, logo, ass, out }) {
+  const dur = end - start;
+  const small = !vertical && Math.min(info.width || 0, info.height || 0) < 1000; // não estica vídeo de 720p no YouTube
+  const [w, h] = vertical ? [1080, 1920] : small ? [1280, 720] : [1920, 1080];
+  const args = ['-v', 'error', '-stats', '-ss', f3(start), '-t', f3(dur + 0.2), '-i', video];
+  let audio = '0:a:0?';
+  const filters = [];
+  if (good && sync) {
+    const rate = sync.rate || 1;
+    const at = sync.offsetSec + rate * start;
+    const pad = at < 0 ? -at / rate : 0;
+    args.push('-ss', f3(Math.max(0, at)), '-t', f3(rate * (dur - pad) + 0.5), '-i', good);
+    const af = [];
+    if (Math.abs(rate - 1) > 1e-7) af.push(`atempo=${rate.toFixed(8)}`);
+    if (pad > 0.0005) af.push(`adelay=${Math.round(pad * 1000)}:all=1`);
+    af.push('apad');
+    filters.push(`[1:a:0]${af.join(',')}[som]`);
+    audio = '[som]';
+  }
+  if (logo) args.push('-i', logo);
+  const v = vertical
+    ? [`crop=w='min(iw,ih*9/16)':h='min(ih,iw*16/9)':x='(iw-ow)*${f3(Math.max(0, Math.min(1, frame)))}':y='(ih-oh)/2'`, `scale=${w}:${h}`]
+    : [`scale=${w}:${h}:force_original_aspect_ratio=decrease`, `pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2`];
+  v.push('setsar=1');
+  if (info.fps > 31) v.push('fps=30');
+  let chain = `[0:v:0]${v.join(',')}`;
+  if (logo) {
+    const spot = logoSpot(vertical);
+    filters.push(`[${good && sync ? 2 : 1}:v]scale=${Math.round(w * spot.width)}:-1[logo]`);
+    chain += `[quadro];[quadro][logo]overlay=W-w-${Math.round(w * spot.right)}:${Math.round(h * spot.top)}`;
+  }
+  if (ass) chain += `,ass=${ass}:fontsdir=/fontes`;
+  filters.push(`${chain},format=yuv420p[v]`);
+  args.push('-filter_complex', filters.join(';'), '-map', '[v]', '-map', audio, '-t', f3(dur),
+    '-c:v', 'libx264', '-preset', 'superfast', '-crf', '21', '-x264-params', 'lookahead-threads=1:sliced-threads=0',
+    '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', '-y', out);
+  return args;
+}
+
+/** Gera um corte e devolve os bytes do MP4. assText: legenda pronta; logo: bytes do PNG; font: bytes do TTF. */
+export async function exportCut(engine, videoFile, goodFile, cut, { onProgress, assText, logo, font, ...opts } = {}) {
+  const mv = await engine.mount(videoFile);
+  const mg = goodFile ? await engine.mount(goodFile) : null;
+  const out = '/corte.mp4';
+  try {
+    if (logo) await engine.writeFile('/logo.png', logo.slice());
+    if (assText) {
+      await engine.makeDir('/fontes');
+      await engine.writeFile('/fontes/legenda.ttf', font.slice());
+      await engine.writeFile('/legenda.ass', new TextEncoder().encode(assText));
+    }
+    const r = await engine.exec(buildCutArgs({
+      video: mv.path, good: mg?.path, start: cut.start, end: cut.end, logo: logo && '/logo.png', ass: assText && '/legenda.ass', out, ...opts,
+    }), {
+      onLine: (line) => { const t = parseProgressTime(line); if (t != null) onProgress?.(Math.min(1, t / (cut.end - cut.start))); },
+    });
+    if (r.code !== 0) throw new Error('Não consegui gerar este corte.\n' + r.log.split('\n').slice(-6).join('\n'));
     return await engine.readFile(out);
   } finally {
     await engine.deleteFile(out);

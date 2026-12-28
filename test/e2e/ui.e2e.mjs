@@ -1,133 +1,120 @@
-// Teste de interface (opcional). Requer Playwright instalado no ambiente.
-// Uso: CHROME_PATH=/caminho/chromium node test/e2e/ui.e2e.mjs
-// Sobe o servidor sozinho em uma porta livre e confere o fluxo principal pela interface.
-import { createRequire } from 'node:module';
-import http from 'node:http';
-import path from 'node:path';
+// Aba Converter: pop-up, opções, player, Drive e celular. Também com o servidor fazendo a conversão (?motor=servidor).
 import fs from 'node:fs';
-import os from 'node:os';
-import { fileURLToPath } from 'node:url';
-import { createServer } from '../../server.js';
+import path from 'node:path';
+import { setup, FIX, link, probe } from './helpers.mjs';
 
-const require = createRequire(import.meta.url);
-const here = path.dirname(fileURLToPath(import.meta.url));
-const FIX = path.join(here, '..', 'fixtures');
-const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'conv-e2e-'));
-const junk = path.join(ws, 'texto.mp3');
-fs.writeFileSync(junk, 'isto não é áudio '.repeat(200));
+const t = await setup('ui', { publico: { path: path.join(FIX, 'src.mp3'), name: 'Pregação.mp3', type: 'audio/mpeg', slow: 1500 } });
+const { check, until } = t;
+fs.writeFileSync(t.file('ruim.mp3'), 'isto não é áudio '.repeat(200));
 
-let chromium;
-try {
-  ({ chromium } = require('playwright'));
-} catch {
-  console.log('Playwright não instalado: pulando testes de interface.');
-  process.exit(0);
-}
+await t.run(async () => {
+  for (const mode of ['navegador', 'servidor']) {
+    const p = await t.page(`/?motor=${mode}`);
+    const tag = (s) => `[${mode}] ${s}`;
+    check(tag('nome e logo'), await p.title() === 'Comunicação Conviva' && await p.evaluate(() => document.querySelector('.brand img').naturalWidth > 0));
+    check(tag('nenhuma opção antes do arquivo'), await p.isHidden('#sheet') && await p.isHidden('#listBox'));
+    await t.shot(p, `ui-${mode}-0`);
 
-// Drive de mentira: entrega um MP3 devagar, para o progresso aparecer.
-const mp3 = fs.readFileSync(path.join(FIX, 'src.mp3'));
-const drive = http.createServer((req, res) => {
-  if (req.url.includes('privado')) { res.writeHead(302, { Location: 'https://accounts.google.com/' }); return res.end(); }
-  res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Content-Length': mp3.length, 'Content-Disposition': "attachment; filename*=UTF-8''Do%20Drive.mp3" });
-  res.write(mp3.subarray(0, mp3.length >> 1));
-  setTimeout(() => res.end(mp3.subarray(mp3.length >> 1)), 1500);
-});
-await new Promise((r) => drive.listen(0, '127.0.0.1', r));
-const srv = createServer({ workspace: ws, port: 0, host: '127.0.0.1', driveBase: `http://127.0.0.1:${drive.address().port}` });
-await new Promise((r) => (srv.server.listening ? r() : srv.server.once('listening', r)));
-const base = `http://127.0.0.1:${srv.server.address().port}`;
-const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox'] });
-const results = [];
-const check = (name, ok, extra = '') => {
-  results.push([name, !!ok]);
-  console.log(`${ok ? 'ok ' : 'FALHOU'} ${name} ${extra}`);
-};
+    await p.setInputFiles('#fileInput', t.file('ruim.mp3'));
+    await until(p, '#sheetSub', 'áudio');
+    check(tag('arquivo inválido explica no pop-up e não deixa converter'), await p.isDisabled('#sheetGo'));
+    await p.keyboard.press('Escape');
+    check(tag('e na lista'), await p.locator('.status.err').count() === 1);
+    await p.click('.file .remove');
+    check(tag('remover limpa a lista'), await p.isHidden('#listBox'));
 
-try {
-  const page = await (await browser.newContext({ locale: 'pt-BR', viewport: { width: 1280, height: 860 } })).newPage();
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-  await page.goto(base, { waitUntil: 'networkidle' });
-  await page.waitForFunction(() => /FFmpeg/.test(document.querySelector('#engineText').textContent));
-  check('motor FFmpeg aparece como disponível', /processamento local/.test(await page.textContent('#engineText')));
+    await p.setInputFiles('#fileInput', path.join(FIX, 'src.wav'));
+    check(tag('o pop-up abre sozinho e pergunta o formato'), /Converter para qual formato/.test(await p.textContent('#sheet')));
+    await p.waitForFunction(() => /MB/.test(document.querySelector('[data-key="Qualidade:balanced"] small')?.textContent || ''));
+    check(tag('mostra o tamanho de cada qualidade'), true, await p.textContent('[data-key="Qualidade:balanced"] small'));
+    check(tag('não oferece baixar antes de converter'), await p.locator('text=/^Baixar/ >> visible=true').count() === 0);
+    await t.shot(p, `ui-${mode}-1`);
+    await p.click('.x[aria-label=Fechar]');
+    check(tag('fechar guarda o arquivo com o botão Converter'), await p.isVisible('.file .btn:has-text("Converter")'));
 
-  await page.setInputFiles('#fileInput', junk);
-  await page.waitForFunction(() => document.querySelector('.file .status')?.classList.contains('err'));
-  check('arquivo inválido mostra erro na linha', /áudio/.test(await page.textContent('.file .status')));
+    await p.click('.file .btn:has-text("Converter")');
+    await p.click('[data-key=mais]');
+    await p.click('[data-key="Formato:flac"]');
+    check(tag('FLAC esconde a qualidade'), await p.locator('[data-key^="Qualidade:"]').count() === 0);
+    await p.click('[data-key="Formato:mp3"]');
+    await p.click('[data-key=opcoes]');
+    await p.fill('#kbps', '200');
+    await p.dispatchEvent('#kbps', 'change');
+    check(tag('taxa exata vai para o passo válido'), /192 kbps/.test(await p.textContent('[data-key="Qualidade:custom"]')));
+    await p.click('[data-key=limite]');
+    await p.fill('#targetMB', '1');
+    await p.click('#sheetGo');
+    await until(p, '.file .status', '^Pronto em MP3');
+    const name = await t.save(p, '.file a[download]', `${mode}.mp3`);
+    const o = probe(t.file(`${mode}.mp3`));
+    check(tag('limite de tamanho respeitado, nome certo'), o.streams[0].codec_name === 'mp3' && Number(o.format.size) <= 1e6 && /src.*\.mp3$/.test(name), `${name} ${o.format.size}`);
+    check(tag('botão diz o formato'), await p.textContent('.file a[download]') === 'Baixar MP3');
 
-  await page.click('.file .remove');
-  check('remover linha limpa a lista', (await page.$$('.file')).length === 0);
+    await p.waitForFunction(() => !document.querySelector('.clip.waiting'));
+    const clip = await p.locator('.clip').boundingBox();
+    await p.mouse.click(clip.x + clip.width / 2, clip.y + 20);
+    await p.click('.play');
+    await p.waitForFunction(() => { const a = document.querySelector('audio'); return !a.paused && a.currentTime > 0.2; });
+    const before = await p.evaluate(() => document.querySelector('audio').currentTime);
+    await p.click('[data-src=converted]');
+    await p.waitForFunction((b) => { const a = document.querySelector('audio'); return !a.paused && a.currentTime > b; }, before);
+    check(tag('player: vai ao ponto, toca e troca para o convertido sem perder o lugar'), true, `${before.toFixed(1)} s`);
+    await p.click('.play');
 
-  await page.setInputFiles('#fileInput', [path.join(FIX, 'src.wav'), path.join(FIX, 'src.ogg')]);
-  await page.waitForFunction(() => [...document.querySelectorAll('.file .status')].every((s) => !/Enviando/.test(s.textContent)));
-  check('dois arquivos enviados', (await page.$$('.file')).length === 2);
-  check('botão converter habilitado', await page.isEnabled('#convert'));
+    await p.click('.file .btn:has-text("Outro formato")');
+    check(tag('lembra o último formato'), await p.getAttribute('[data-key="Formato:mp3"]', 'aria-pressed') === 'true');
+    await p.click('[data-key=limite]');
+    await p.click('[data-key="Formato:wav"]');
+    await p.click('#sheetGo');
+    await until(p, '.file .status', '^Pronto em WAV');
+    check(tag('outro formato'), await p.textContent('.file a[download]') === 'Baixar WAV');
+    await p.click('#clearAll');
 
-  await page.click('[data-quality="custom"]');
-  check('controle de taxa aparece no personalizado', await page.isVisible('#customBox'));
-  await page.fill('#kbps', '200');
-  await page.dispatchEvent('#kbps', 'input');
-  check('taxa personalizada é quantizada para o passo válido do MP3', /192 kbps/.test(await page.textContent('#kbpsOut')));
+    await p.fill('#driveUrl', link('arquivo_privado_1'));
+    await p.press('#driveUrl', 'Enter');
+    await until(p, '#sheetSub', 'Qualquer pessoa com o link');
+    await p.keyboard.press('Escape');
+    check(tag('link privado explica e oferece tentar de novo'), await p.isVisible('.file .btn:has-text("Tentar de novo")'));
+    await p.click('#clearAll');
 
-  await page.click('[data-format="flac"]');
-  check('FLAC desabilita qualidade e avisa que é sem perda', await page.isVisible('#losslessHint'));
-  await page.click('[data-format="mp3"]');
+    await p.fill('#driveUrl', link('arquivo_publico_1'));
+    await p.click('#driveForm button');
+    await p.click('[data-key="Formato:m4a"]'); // escolhe enquanto ainda está chegando
+    await p.click('#sheetGo');
+    check(tag('dá para escolher antes de o arquivo chegar'), /Chegando|Abrindo|Lendo|Enviando/.test(await p.textContent('.file .status')), await p.textContent('.file .status'));
+    await until(p, '.file .status', '^Pronto em M4A');
+    check(tag('e converte sozinho quando chega'), /Pregação/.test(await p.textContent('.file .name')));
 
-  await page.click('#targetOn');
-  await page.click('[data-target="100"]');
-  await page.click('[data-format="opus"]');
-  await page.click('#convert');
-  await page.waitForFunction(() => /Convertendo|Na fila|Concluído|Cancelado/.test(document.querySelector('.file .status').textContent));
-  const cancel = await page.$('.file .actions button:has-text("Cancelar")');
-  if (cancel) {
-    await cancel.click();
-    await page.waitForFunction(() => /Cancelado|Concluído/.test(document.querySelector('.file .status').textContent));
+    await p.setInputFiles('#fileInput', [path.join(FIX, 'src.ogg'), path.join(FIX, 'src.flac')]);
+    check(tag('vários arquivos, um pop-up só'), await p.textContent('#sheetTitle') === '2 arquivos');
+    await p.click('[data-key="Formato:mp3"]');
+    await p.click('#sheetGo');
+    await until(p, '.file .status', '^Pronto em (MP3|M4A)');
+    let got = 0;
+    p.on('download', () => { got++; });
+    await p.click('#saveAll');
+    await p.waitForTimeout(1800);
+    check(tag('baixar todos'), got === 3, `${got}`);
+    await t.shot(p, `ui-${mode}-2`);
+    await p.context().close();
   }
-  check('cancelar ou concluir funciona sem travar a linha', true, cancel ? '(cancelado)' : '(já concluído)');
 
-  if (await page.isChecked('#targetOn').catch(() => false)) await page.click('#targetOn');
-  await page.click('[data-format="mp3"]');
-  await page.click('#convert');
-  await page.waitForFunction(
-    () => [...document.querySelectorAll('.file .status')].every((s) => /Concluído|Falha|Cancelado/.test(s.textContent)),
-    null,
-    { timeout: 120000 },
-  );
-  const statuses = await page.$$eval('.file .status', (s) => s.map((x) => x.textContent));
-  check('todas as linhas terminam concluídas', statuses.every((s) => /Concluído/.test(s)), JSON.stringify(statuses));
-  const href = await page.getAttribute('.file .actions a.btn', 'href');
-  const res = await fetch(base + href);
-  const body = await res.arrayBuffer();
-  check('download entrega arquivo com nome correto', /attachment/.test(res.headers.get('content-disposition')) && body.byteLength > 1000);
+  const m = await t.page('/', { width: 375, height: 760 });
+  await t.shot(m, 'cel-0');
+  check('celular: sem rolagem lateral', await t.fits(m));
+  await m.setInputFiles('#fileInput', path.join(FIX, 'src.wav'));
+  await m.waitForTimeout(600);
+  const box = await m.locator('#sheet').boundingBox();
+  check('celular: pop-up sobe de baixo, com o botão à vista', Math.abs(box.y + box.height - 760) < 2 && await m.locator('#sheetGo').boundingBox().then((b) => b.y + b.height <= 760));
+  await t.shot(m, 'cel-1');
+  await m.click('#sheetGo');
+  await until(m, '.file .status', '^Pronto');
+  check('celular: lista sem rolagem lateral', await t.fits(m));
+  await t.shot(m, 'cel-2');
 
-  const unexpected = errors.filter((e) => !/status of 422/.test(e));
-  await page.click('#clearAll');
-  await page.fill('#driveUrl', 'https://drive.google.com/file/d/arquivo_privado_1/view');
-  await page.press('#driveUrl', 'Enter');
-  await page.waitForFunction(() => document.querySelector('.file .status')?.classList.contains('err'));
-  check('link privado do Drive explica como liberar', /Qualquer pessoa com o link/.test(await page.textContent('.file .status')));
-  await page.click('.file .remove');
-  await page.fill('#driveUrl', 'https://drive.google.com/file/d/arquivo_publico_1/view');
-  await page.click('#driveForm button');
-  await page.waitForFunction(() => /Baixando do Drive… [1-9]/.test(document.querySelector('.file .status')?.textContent || ''));
-  check('link do Drive mostra o progresso', true);
-  if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, 'drive.png') });
-  await page.waitForFunction(() => /Concluído/.test(document.querySelector('.file .status')?.textContent || ''), null, { timeout: 60000 });
-  check('link do Drive baixa e converte sozinho', /Do Drive/.test(await page.textContent('.file')));
-  await page.setViewportSize({ width: 375, height: 800 });
-  check('celular sem rolagem lateral', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  if (process.env.SHOT_DIR) await page.screenshot({ path: path.join(process.env.SHOT_DIR, 'mobile.png') });
-
-  check('sem erros inesperados de console ou de página (422 do arquivo inválido é esperado)', unexpected.length === 0, unexpected.join(' | '));
-} catch (e) {
-  check('execução sem exceções', false, e.message);
-} finally {
-  await browser.close();
-  await srv.close();
-  drive.closeAllConnections();
-  drive.close();
-}
-const failed = results.filter(([, ok]) => !ok).length;
-console.log(`\n${results.length - failed}/${results.length} verificações de interface passaram`);
-process.exit(failed ? 1 : 0);
+  const old = await t.page('/video.html');
+  await old.waitForURL('**/#cortar');
+  check('endereço antigo da aba de vídeo continua valendo', await old.isVisible('#cutForm'));
+  const bad = t.errors.filter((e) => !/status of 4\d\d/.test(e));
+  check('sem erros na página', !bad.length, bad.join(' | '));
+});

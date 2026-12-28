@@ -1,6 +1,6 @@
-// Link do Google Drive nas ferramentas de vídeo: o servidor baixa o arquivo, o navegador o recebe
-// em partes (retomável) e a cópia do servidor é apagada em seguida.
-const API = (window.APP_CONFIG && window.APP_CONFIG.apiBase) || '';
+// Link do Google Drive: enquanto o servidor baixa o arquivo, o navegador já o recebe em partes
+// (retomável). A cópia do servidor é apagada em seguida.
+const API = globalThis.APP_CONFIG?.apiBase || '';
 const PART_BYTES = 8 * 1024 * 1024;
 const MAX_TRIES = 6;
 
@@ -51,9 +51,43 @@ export async function fetchDriveFile(url, { signal, onProgress, maxBytes = Infin
       throw err instanceof TypeError ? new Error('Não consegui falar com o servidor. Tente de novo.') : err;
     }
     id = imp.id;
+    // As partes vêm para o navegador enquanto o servidor ainda baixa do Drive.
+    let parts = null;
+    let next = 0;
+    let got = 0;
+    const show = () => onProgress(`Chegando do Drive… ${Math.floor(100 * got / imp.total)}%`, got / imp.total, imp.name);
+    const pull = async (path) => {
+      while (next < parts.length) {
+        const i = next;
+        const from = i * PART_BYTES;
+        const to = Math.min(imp.total, from + PART_BYTES) - 1;
+        if (imp.received <= to) return; // ainda não chegou ao servidor
+        next++;
+        parts[i] = await retry(signal, async () => {
+          const blob = await request(path, { signal, headers: { Range: `bytes=${from}-${to}` } }, (r) => r.blob());
+          if (blob.size !== to - from + 1) throw new Error('Parte incompleta');
+          return blob;
+        });
+        got += to - from + 1;
+        show();
+      }
+    };
+    let failure = null;
+    const pulling = new Set();
+    const feed = () => {
+      while (pulling.size < 3 && next < parts.length && imp.received > Math.min(imp.total, (next + 1) * PART_BYTES) - 1) {
+        const p = pull(`/api/imports/${id}/data`).catch((err) => { failure ||= err; }).finally(() => pulling.delete(p));
+        pulling.add(p);
+      }
+    };
     while (imp.status === 'downloading') {
       if (imp.total > maxBytes) throw new Error(tooBig);
-      onProgress(imp.total ? `Baixando do Drive… ${Math.floor(100 * imp.received / imp.total)}%` : 'Baixando do Drive…', imp.total ? imp.received / imp.total / 2 : null, imp.name);
+      if (failure) throw failure;
+      if (imp.total) {
+        parts ||= new Array(Math.ceil(imp.total / PART_BYTES));
+        feed();
+      }
+      if (imp.total) show(); else onProgress('Chegando do Drive…', null, imp.name);
       await pause(500, signal);
       ({ import: imp } = await retry(signal, () => request(`/api/imports/${id}`, { signal }, json)));
     }
@@ -61,62 +95,16 @@ export async function fetchDriveFile(url, { signal, onProgress, maxBytes = Infin
     const { size, name } = imp.file;
     if (size > maxBytes) throw new Error(tooBig);
 
-    const parts = new Array(Math.ceil(size / PART_BYTES));
-    let next = 0;
-    let got = 0;
-    const worker = async () => {
-      while (next < parts.length) {
-        const i = next++;
-        const from = i * PART_BYTES;
-        const to = Math.min(size, from + PART_BYTES) - 1;
-        parts[i] = await retry(signal, async () => {
-          const blob = await request(`/api/files/${id}/audio`, { signal, headers: { Range: `bytes=${from}-${to}` } }, (r) => r.blob());
-          if (blob.size !== to - from + 1) throw new Error('Parte incompleta');
-          return blob;
-        });
-        got += to - from + 1;
-        onProgress(`Trazendo para o navegador… ${Math.floor(100 * got / size)}%`, 0.5 + got / size / 2, name);
-      }
-    };
-    onProgress('Trazendo para o navegador… 0%', 0.5, name);
-    await Promise.all(Array.from({ length: Math.min(3, parts.length) }, worker));
+    imp.total = imp.received = size;
+    parts ||= new Array(Math.ceil(size / PART_BYTES));
+    while (next < parts.length || pulling.size) {
+      if (failure) throw failure;
+      feed();
+      await Promise.race(pulling);
+    }
+    if (failure) throw failure;
     return new File(parts, name);
   } finally {
     if (id) fetch(`${API}/api/imports/${id}`, { method: 'DELETE' }).catch(() => {});
   }
-}
-
-/** Liga um formulário de link. Devolve { busy, cancel }. */
-export function bindDriveForm(form, { onFile, onError, onChange, canStart, ...limits }) {
-  const input = form.querySelector('input');
-  const button = form.querySelector('button');
-  const status = form.querySelector('.drive-status');
-  const label = button.textContent;
-  let ctl = null;
-  const api = { get busy() { return !!ctl; }, cancel() { ctl?.abort(new DOMException('Cancelado', 'AbortError')); } };
-
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (ctl) return api.cancel();
-    const url = input.value.trim();
-    if (!url) return input.focus();
-    if (!canStart()) return;
-    const mine = new AbortController();
-    ctl = mine;
-    button.textContent = 'Cancelar'; input.disabled = true; onError(''); onChange();
-    let file = null;
-    try {
-      file = await fetchDriveFile(url, {
-        ...limits, signal: mine.signal,
-        onProgress: (text) => { status.hidden = false; status.textContent = text; },
-      });
-    } catch (err) {
-      if (!mine.signal.aborted) onError(err.message);
-    }
-    ctl = null;
-    button.textContent = label; input.disabled = false; status.hidden = true;
-    onChange();
-    if (file && !mine.signal.aborted) { input.value = ''; onFile(file); }
-  });
-  return api;
 }

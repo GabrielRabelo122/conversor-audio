@@ -1,21 +1,28 @@
-# Conversor de Áudio
+# Comunicação Conviva
 
-Conversor e compressor de áudio que roda 100% no seu computador. Usa o **FFmpeg nativo**
-para processar, transmite arquivos em disco (memória constante, mesmo com 800 MB+) e não envia
-nada para a internet. Ele só acessa a internet para baixar um link do Google Drive que você colar.
+Ferramentas da comunicação da Igreja Presbiteriana Conviva. Duas abas:
+
+- **Converter áudio ou vídeo**: solte o arquivo (ou cole o link do Google Drive) e escolha o formato no pop-up.
+- **Cortar vídeo**: solte o vídeo e, se tiver, o áudio da mesa de som. O sistema encaixa o som e gera cortes para Instagram (em pé) ou YouTube (deitado), com logo e legenda.
+
+O processamento é feito no navegador, com FFmpeg em WebAssembly. O servidor (Node, sem dependências npm) entrega o site,
+baixa links do Drive e converte com FFmpeg nativo quando o navegador não consegue (e na saída em Opus).
+`?motor=servidor` força a conversão de áudio no servidor.
 
 ## Recursos
 
-- Formatos de entrada e saída: MP3, WAV, AAC, FLAC, OGG, OPUS e M4A
-- Meta de tamanho (ex.: 800 MB → 45 MB): a taxa de bits é calculada pela duração, codec e meta
-- Presets: Máxima qualidade, Equilibrado, Alta compressão e Personalizado
-- Metadados extraídos: duração, taxa, codec, amostragem, canais e tamanho
-- Arrastar e soltar, conversão em lote, progresso em tempo real, cancelamento
-- Player com forma de onda: ouça, navegue e compare original × convertido na mesma posição
-- Link do Google Drive: o servidor baixa o arquivo direto e já converte (retoma se a conexão cair)
-- No site hospedado, o áudio é convertido no navegador de quem usa; o servidor fica de reserva (e faz o Opus). Em `127.0.0.1` usa o FFmpeg nativo. `?motor=navegador` ou `?motor=servidor` força a escolha
-- Downloads individuais; os originais nunca são alterados
-- Opção de manter ou remover tags e capa
+- Áudio: MP3, WAV, M4A, FLAC, OGG, AAC e Opus; limite de tamanho (ex.: 800 MB → 45 MB), taxa exata, tags e capa
+- MP3 a partir de WAV ou FLAC é feito em vários núcleos ao mesmo tempo (`public/mp3-parts.js`)
+- Vídeo: MP4, MOV, WebM, MKV ou só o som; troca de formato sem recodificar quando dá
+- Link do Drive: o navegador já recebe o arquivo enquanto o servidor ainda baixa
+- Cortes: quantidade e duração escolhidas, começo e fim em pausas da fala, enquadramento ajustável
+- Legenda: com, sem ou as duas versões; cinco letras (Montserrat é o padrão), contorno, sombra, palavra em destaque; dá para corrigir o texto e refazer
+- No Instagram, logo e legenda ficam fora das faixas cobertas pelo aplicativo
+
+## Mudar a cor ou o logo
+
+As cores estão no começo de `public/styles.css`. O logo está em `public/brand/` (`logo.webp`, `hand.webp`, `icon.png` e
+`logo-video.png`, o que vai nos vídeos). Posições e tamanho da legenda e do logo: `public/video/captions.js`.
 
 ## Requisitos
 
@@ -56,32 +63,26 @@ MB é decimal (1 MB = 1 000 000 bytes), o mesmo critério de taxas de bits.
 
 ## Links do Google Drive
 
-Cole o link do arquivo e clique em **Baixar e converter** (vários links: separe com espaço).
 O arquivo precisa estar como "Qualquer pessoa com o link". Links de pasta e de documentos do Google não funcionam.
-Na aba Vídeo funciona igual: o servidor baixa, entrega ao navegador (onde o vídeo é processado) e apaga a cópia.
-O servidor só acessa endereços do Google, montados a partir do id do arquivo.
+O servidor só acessa endereços do Google, montados a partir do id do arquivo, e apaga a cópia em seguida.
 
 ## Testes
 
 ```bash
-npm test
+npm test          # regras, API e legendas (usa o FFmpeg do sistema)
+npm run test:ui   # telas, no navegador (requer Playwright)
 ```
-
-Os testes cobrem as regras de bitrate (`test/planner.test.js`) e a API de ponta a ponta com
-FFmpeg real em todos os formatos, verificando cada saída com ffprobe (`test/api.test.js`).
 
 ## Estrutura
 
 ```
-server.js            servidor HTTP (stdlib), uploads por streaming, Range para o player
-lib/ffmpeg.js        probe de metadados, montagem de argumentos e progresso do FFmpeg
-lib/drive.js         leitura de links e download do Google Drive
-lib/store.js         arquivos temporários, fila de conversões, limpeza
-shared/media.js      leitura de metadados e argumentos do FFmpeg (servidor e navegador)
-public/local-audio.js  conversão de áudio no navegador
-shared/planner.js    regras de codec e planejamento de bitrate (servidor e navegador)
-public/              interface (HTML, CSS e JS sem build); wave.js desenha as formas de onda
-test/                testes unitários e de integração
+server.js, lib/        servidor HTTP, Drive, fila e FFmpeg nativo
+shared/                regras de bitrate e argumentos do FFmpeg (servidor e navegador)
+public/app.js          aba Converter        public/ui.js      pop-up e peças comuns
+public/local-audio.js  conversão no navegador
+public/video/cut-app.js  aba Cortar         captions.js       legenda (formato ASS)
+public/video/planner-cuts.js  escolha dos trechos    sync-core.js  encaixe do áudio da mesa
+public/video/transcribe-*.js  reconhecimento de fala (Whisper, no navegador)
 ```
 
 ## Privacidade
@@ -90,17 +91,8 @@ test/                testes unitários e de integração
 - O servidor escuta apenas em `127.0.0.1`, e requisições de outras origens são rejeitadas.
 - Tags e capa são removidas quando a opção de metadados está desligada.
 
+## Reconhecimento de fala
 
-## Ferramentas de vídeo (`/video.html`)
-
-Tudo roda no navegador, com FFmpeg em WebAssembly (nada é enviado ao servidor):
-
-- **Sincronizar áudio bom**: informe o vídeo e uma gravação longa (ex.: áudio da mesa). O sistema acha onde o vídeo está dentro do áudio (correlação de envelopes + refinamento GCC-PHAT, correção de deriva de relógio) e troca o som da câmera. Mostra a confiança e uma prévia para você confirmar.
-- **Cortar em takes** de 40 s a 1 min 30 (configurável), preferindo pausas da fala e quadros-chave (corte sem recodificar).
-- **Converter formato**: MP4, WebM, MOV, MKV.
-
-Código em `public/video/` (`sync-core.js`, `planner-cuts.js`, `pipeline.js`, `engine.js`). O motor fica em `public/vendor/` (licença GPL, ver `NOTICE.md`). Testes: `npm test`.
-
-### Transcrição e títulos dos takes
-
-Na aba Vídeo, a fala é transcrita no próprio navegador com o Whisper (modelo `whisper-small`, gratuito, sem chave de API). Com isso, os cortes caem no fim das frases e buscam um gancho no começo; cada take recebe um título (a frase de gancho, ou palavras-chave) e um trecho da fala. Na primeira vez o modelo (cerca de 250 MB) é baixado e fica em cache. Transcrever leva cerca de metade da duração do áudio no navegador. Os títulos e ganchos saem de regras sobre palavras, não de IA generativa.
+A legenda usa o Whisper (`whisper-small`, gratuito, sem chave) dentro do navegador. Na primeira vez ele baixa cerca de
+250 MB, que ficam guardados. Só os cortes escolhidos são transcritos. O reconhecimento pode errar palavras: confira e use
+"Corrigir legenda". As letras das legendas têm licença livre (OFL, em `public/vendor/fonts/`); o motor de vídeo é GPL (`public/vendor/NOTICE.md`).

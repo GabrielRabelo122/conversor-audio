@@ -18,6 +18,9 @@ const MIME = {
   '.png': 'image/png',
   '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2',
+  '.webp': 'image/webp',
+  '.ttf': 'font/ttf',
+  '.txt': 'text/plain; charset=utf-8',
   '.wasm': 'application/wasm',
   '.md': 'text/markdown; charset=utf-8',
 };
@@ -151,7 +154,9 @@ async function route(req, res, store) {
     }
   }
 
-  let m = /^\/api\/files\/([0-9a-f-]{36})(\/audio|\/peaks)?$/.exec(p);
+  let m = /^\/api\/imports\/([0-9a-f-]{36})\/data$/.exec(p);
+  if (m && method === 'GET') return serveImportPart(req, res, store, m[1]);
+  m = /^\/api\/files\/([0-9a-f-]{36})(\/audio|\/peaks)?$/.exec(p);
   if (m) {
     const id = m[1];
     if (method === 'DELETE' && !m[2]) {
@@ -238,6 +243,19 @@ async function serveStatic(req, res, p) {
 }
 
 // Serve áudio com suporte a Range (necessário para o player buscar posições em arquivos grandes).
+// Trecho de um download do Drive que ainda está em andamento: o navegador recebe enquanto o servidor baixa.
+async function serveImportPart(req, res, store, id) {
+  const { path: file, received } = store.importData(id);
+  const m = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range || '');
+  const start = Number(m?.[1]);
+  const end = Number(m?.[2]);
+  if (!m || start > end || !file) return sendJson(res, 400, { error: 'Intervalo inválido.' });
+  if (end >= received) return sendJson(res, 503, { error: 'Esta parte ainda não chegou.' });
+  const fh = await fsp.open(file); // aberto aqui: o arquivo muda de nome quando o download termina
+  res.writeHead(206, { 'Content-Type': 'application/octet-stream', 'Content-Length': end - start + 1, 'Cache-Control': 'private, no-store' });
+  pipeStream(fh.createReadStream({ start, end }), res);
+}
+
 async function serveMedia(req, res, filePath, name, download) {
   let stat;
   try {

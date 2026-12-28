@@ -14,6 +14,20 @@ export class EngineError extends Error {
   }
 }
 
+/**
+ * O motor só tem 32 threads prontas; se um comando pedir mais, ele trava para sempre. O FFmpeg abre threads
+ * conforme os núcleos do computador (decodificador, filtros e x264 somados), então o limite é explícito.
+ */
+export function boundThreads(args, cores = 4) {
+  const out = ['-filter_threads', '2', '-filter_complex_threads', '2'];
+  args.forEach((a, i) => {
+    if (a === '-i') out.push('-threads', '2');
+    if (i === args.length - 1) out.push('-threads', String(Math.max(1, Math.min(8, cores))));
+    out.push(a);
+  });
+  return out;
+}
+
 export class Engine {
   #ff = null;
   #loading = null;
@@ -99,7 +113,7 @@ export class Engine {
       this.#onLine = onLine || null;
       let code;
       try {
-        code = await this.#ff.exec(args);
+        code = await this.#ff.exec(boundThreads(args, navigator.hardwareConcurrency));
       } catch (err) {
         if (this.#cancelled) throw new EngineError('Cancelado.', { code: 'cancelled' });
         throw new EngineError('O motor de vídeo parou de responder.', { code: 'crash', log: String(err?.message || err) });
@@ -144,6 +158,11 @@ export class Engine {
 
   writeFile(path, data) {
     return this.#serial(async () => { await this.load(); return this.#ff.writeFile(path, data); });
+  }
+
+  /** Cria a pasta, se ainda não existir. */
+  makeDir(path) {
+    return this.#serial(async () => { await this.load(); try { await this.#ff.createDir(path); } catch { /* já existe */ } });
   }
 
   deleteFile(path) {
