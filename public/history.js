@@ -48,6 +48,11 @@ export async function remember(blob, name, { replace } = {}) {
   }
 }
 
+/** O arquivo guardado, ou null se já saiu da lista. */
+export async function recall(id) {
+  try { return (await tx('readonly', (s) => s.get(id)))?.blob || null; } catch { return null; }
+}
+
 async function forget(id) {
   await tx('readwrite', (s) => s.delete(id));
   await draw();

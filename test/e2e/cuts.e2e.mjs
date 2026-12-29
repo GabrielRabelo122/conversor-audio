@@ -142,6 +142,47 @@ async function computer() {
   check('sem erros na página', !t.errors.length, t.errors.join(' | '));
 }
 
+/** Fecha a página no meio dos cortes e continua depois: só o que faltou é feito. */
+async function resume() {
+  const ctx = await t.browser.newContext({ locale: 'pt-BR', viewport: { width: 1280, height: 860 } });
+  const open = async () => {
+    const p = await ctx.newPage();
+    p.on('pageerror', (e) => t.errors.push(e.message));
+    await p.route('**/model-store.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'export const getModel = async () => {}; export const modelProgress = () => null; export const onModel = () => {};' }));
+    await p.route('**/transcribe-worker.js', (r) => r.fulfill({ body: FAKE, contentType: 'text/javascript', headers: { 'Cross-Origin-Embedder-Policy': 'require-corp' } }));
+    await p.goto(`${t.base}/${mode}#cortar`);
+    return p;
+  };
+  const saved = (p) => p.evaluate(() => JSON.parse(localStorage.getItem('comunicacao-conviva:retomar')));
+  const both = [t.file('Mesa.wav'), t.file('Culto.webm')];
+  let p = await open();
+  await p.setInputFiles('#cutInput', both);
+  await until(p, '#sheetSub', '1:40');
+  await p.click('[data-key="Duração:curto"]');
+  await p.click('[data-key="Legenda:com"]');
+  while (await p.textContent('#cutCount') !== '3') await p.click(Number(await p.textContent('#cutCount')) > 3 ? '[data-key=menos]' : '[data-key=mais]');
+  await p.click('#sheetGo');
+  await p.waitForFunction(() => JSON.parse(localStorage.getItem('comunicacao-conviva:retomar'))?.cuts.some((c) => c.kept && Object.values(c.kept)[0]), null, { timeout: 90000 });
+  const before = await saved(p);
+  await p.close({ runBeforeUnload: false });
+
+  p = await open();
+  await p.waitForSelector('#resume:not([hidden])');
+  const done = before.cuts.filter((c) => c.kept && Object.values(c.kept)[0]).length;
+  check('ao voltar, avisa que parou no meio', new RegExp(`de 3 cortes`).test(await p.textContent('#resume')) && done >= 1 && done < 3, await p.textContent('#resume h2'));
+  await t.shot(p, 'retomar');
+  await p.setInputFiles('#cutInput', t.file('Culto.webm'));
+  check('sem o áudio da mesa, pede os dois', /junto com o áudio/.test(await p.textContent('#alert')) && !!await saved(p));
+  await p.setInputFiles('#cutInput', both);
+  await until(p, '#cutWork h2', '3 cortes prontos', 90000);
+  // O arquivo é gravado logo depois de o cartão ficar pronto.
+  await p.waitForFunction(() => !localStorage.getItem('comunicacao-conviva:retomar') && document.querySelectorAll('#recent li').length >= 3);
+  const ids = await p.evaluate(() => [...document.querySelectorAll('#recent li')].map((li) => li.dataset.id));
+  check('continua sem perguntar e não refaz o que estava pronto', await p.isHidden('#sheet') && ids.length === 3 && before.cuts.flatMap((c) => Object.values(c.kept || {})).every((id) => ids.includes(id)), `${done} já prontos, ${ids.length} guardados`);
+  check('terminou: nada para retomar', await saved(p) === null);
+  await ctx.close();
+}
+
 /** Celular, com links do Drive e vídeo inteiro. */
 async function phone() {
   const m = await t.page(`/${mode}#cortar`, { width: 390, height: 844 });
@@ -174,6 +215,6 @@ async function phone() {
 // Uma parte só: node test/e2e/cuts.e2e.mjs computador (ou celular). Com "compat", testa o caminho sem os codecs do computador.
 const only = process.argv[2];
 await t.run(async () => {
-  if (only !== 'celular') await computer();
+  if (only !== 'celular') { await computer(); await resume(); }
   if (only !== 'computador') await phone();
 });

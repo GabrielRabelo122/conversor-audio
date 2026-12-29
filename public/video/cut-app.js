@@ -10,7 +10,8 @@ import { buildCaptions, drawCaption, cleanLook, styleLook, fontUrl, fontFamily, 
 import { fetchDriveFile } from './drive-link.js';
 import { makeZip } from './zip.js';
 import { getModel, modelProgress, onModel } from './model-store.js';
-import { remember } from '/history.js';
+import { remember, recall } from '/history.js';
+import { savedRun, saveRun, forgetRun, sameFile, isDone } from './resume.js';
 import { h, choices, toggle, openSheet, closeSheet, refreshSheet, tickSheet, sheetView, bindHand, toast, isVideoFile, sizeText, saveUrl } from '/ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -41,7 +42,7 @@ const firstLine = (err) => String(err?.message || err).split('\n')[0];
 
 /** Um arquivo do aparelho ou um link. ready resolve com o File; falhas ficam em error. */
 function makeSource({ file, url }) {
-  const s = { file: file || null, name: file?.name || 'Arquivo do Google Drive', size: file?.size || 0, stage: '', pct: file ? 1 : 0, error: '', ctl: new AbortController() };
+  const s = { file: file || null, link: url || null, name: file?.name || 'Arquivo do Google Drive', size: file?.size || 0, stage: '', pct: file ? 1 : 0, error: '', ctl: new AbortController() };
   s.ready = file ? Promise.resolve(file) : fetchDriveFile(url, {
     signal: s.ctl.signal,
     onProgress: (text, f, name) => { s.stage = text; s.pct = f || 0; if (name) s.name = name; tickSheet(); run?.onArrive?.(); },
@@ -56,12 +57,19 @@ function dropSource(s) {
   if (s.url) URL.revokeObjectURL(s.url);
 }
 
-function begin(video, sound) {
+function begin(video, sound, resume) {
   if (run?.busy) { toast('Espere terminar ou cancele antes de colocar outro vídeo.'); return; }
   toast('');
+  // O mesmo vídeo de uma vez que parou no meio: continua sem perguntar de novo.
+  const half = savedRun();
+  if (!resume && sameFile(half?.video, video.file)) {
+    if (half.sound && !sameFile(half.sound, sound?.file)) { toast(`Para continuar, escolha o vídeo junto com o áudio da mesa: ${half.sound.name}. Para começar do zero, toque em Descartar.`); return; }
+    resume = half;
+  }
   leave();
   job = { video: makeSource(video), sound: sound ? makeSource(sound) : null };
   opts.goal = 'cortes'; opts.frame = 0.5;
+  if (resume) { start(resume); return; }
   const mine = job;
   loadInfo(job).then(() => prepare(job)).then(async () => { if (opts.caption !== 'sem' && await voiceStored() && job === mine && sheetView()?.cut) openVoice(); }).catch(() => {});
   ask();
@@ -132,7 +140,25 @@ function leave() {
   job = null;
   clearRun();
   $('cutWork').hidden = true; $('cutHome').hidden = false;
+  offerResume();
 }
+
+/** Na tela inicial da aba: os cortes que pararam no meio. */
+function offerResume() {
+  const half = savedRun();
+  const e = $('resume');
+  e.hidden = !half;
+  if (!half) return;
+  const done = half.cuts.filter(isDone).length;
+  const links = half.video.link && (!half.sound || half.sound.link);
+  const go = links ? () => begin({ url: half.video.link }, half.sound && { url: half.sound.link }, half) : () => $('cutInput').click();
+  e.replaceChildren(h('h2', { text: `Parou no meio: ${done} de ${half.cuts.length} cortes prontos` }),
+    h('p', { text: links ? half.video.name : `Escolha de novo ${half.sound ? `o vídeo ${half.video.name} junto com o áudio ${half.sound.name}` : `o vídeo ${half.video.name}`} para fazer só o que faltou.` }),
+    h('div', { class: 'acts' }, h('button', { type: 'button', class: 'btn go', text: links ? 'Continuar' : 'Escolher e continuar', onclick: go }),
+      h('button', { type: 'button', class: 'btn', text: 'Descartar', onclick: () => { forgetRun(); offerResume(); } })));
+}
+let latest = null; // só a geração mais nova grava o andamento
+const keep = (r, j) => { if (r === latest && r.cuts.length) saveRun(r, j); };
 
 // ---------- Pop-up ----------
 
@@ -309,11 +335,13 @@ function showFailure(msg) {
 
 const alive = (r) => { if (r !== run || r.stopped) throw new Error('Cancelado.'); };
 
-async function start() {
+async function start(half) {
   const j = job;
   clearRun();
-  const r = { busy: true, stopped: false, urls: [], cuts: [], o: { ...opts }, vertical: vertical() };
+  const o = half ? half.o : { ...opts };
+  const r = { busy: true, stopped: false, urls: [], cuts: [], o, vertical: o.dest === 'instagram', mute: half?.mute, seen: half?.seen };
   run = r;
+  latest = r;
   $('cutHome').hidden = true; $('cutWork').hidden = false;
   scrollTo(0, 0);
   try {
@@ -325,6 +353,7 @@ async function start() {
       r.onArrive = null;
     }
     alive(r);
+    if (half && !(sameFile(half.video, j.video.file) && (!half.sound || sameFile(half.sound, j.sound?.file)))) throw new Error('O arquivo mudou desde a última vez. Descarte e comece de novo.');
     // Enquanto o som é encaixado, o motor de legenda já vai carregando.
     if (r.o.caption !== 'sem' && r.o.goal !== 'inteiro' && (j.info?.hasAudio || j.sound)) openVoice();
     const show = (p) => showStep('Preparando', p.c ? 'Encaixando o som da mesa no vídeo…' : 'Ouvindo o som…', p.sound ? p.a * 0.35 + p.b * 0.35 + p.c * 0.3 : p.a);
@@ -334,9 +363,10 @@ async function start() {
     await Promise.race([ready, new Promise((_, no) => { r.reject = no; })]);
     j.onPrep = null;
     alive(r);
+    if (half?.sync) j.sync = { ...half.sync, checked: true }; // o encaixe conferido (e ajustado) da outra vez
     if (j.sound && j.sync.confidence !== 'alta' && !j.sync.checked) { await checkSync(r, j); j.sync.checked = true; }
     alive(r);
-    if (r.o.goal === 'inteiro' && j.sound) await makeWhole(r, j); else await makeCuts(r, j);
+    if (r.o.goal === 'inteiro' && j.sound) await makeWhole(r, j); else await makeCuts(r, j, half);
   } catch (err) {
     if (r !== run) return;
     if (!r.stopped) console.warn('Geração:', err);
@@ -399,23 +429,35 @@ function soundOf(j, c) {
 
 const covers = (sync, c) => sync && c.end > sync.coverStart && c.start < sync.coverEnd;
 
-async function makeCuts(r, j) {
+async function makeCuts(r, j, half) {
   showStep('Preparando', 'Escolhendo os melhores trechos…', 0.97);
   await new Promise((ok) => setTimeout(ok)); // deixa a tela atualizar antes da conta
   j.pauses ||= j.pcm ? detectPauses(j.pcm, 8000) : [];
   const [min, max] = LENGTHS[r.o.len];
   r.limits = { min, max };
-  r.cuts = pickCuts(j.info.duration, { n: r.o.n, min, max, pauses: j.pauses, pcm: j.pcm }).map((c) => ({ ...c, state: 'wait', files: {} }));
+  const picked = half ? half.cuts : pickCuts(j.info.duration, { n: r.o.n, min, max, pauses: j.pauses, pcm: j.pcm });
+  r.cuts = picked.map((c) => ({ ...c, state: 'wait', files: {} }));
   if (!r.cuts.length) throw new Error('Não achei trechos neste vídeo.');
+  if (half) for (const c of r.cuts.filter(isDone)) await restore(r, c);
+  alive(r);
+  keep(r, j);
   renderCuts();
-  await processCuts(r, j, r.cuts);
+  await processCuts(r, j, r.cuts.filter((c) => c.state !== 'done'));
+}
+
+/** Traz de volta um corte pronto. Se ele já saiu dos últimos arquivos, é feito de novo. */
+async function restore(r, c) {
+  const blobs = await Promise.all(c.versions.map((v) => recall(c.kept[v])));
+  if (!blobs.every(Boolean)) return;
+  c.versions.forEach((v, i) => { c.files[v] = { blob: blobs[i], url: URL.createObjectURL(blobs[i]) }; r.urls.push(c.files[v].url); });
+  c.state = 'done';
 }
 
 /** Transcreve um corte enquanto o anterior é gerado: são motores diferentes. */
 async function processCuts(r, j, cuts) {
   let heard = Promise.resolve();
   for (const c of cuts) {
-    const mine = r.o.caption === 'sem' ? Promise.resolve() : heard.then(() => hear(r, j, c));
+    const mine = r.o.caption === 'sem' || c.captions ? Promise.resolve() : heard.then(() => hear(r, j, c));
     heard = mine.catch(() => {});
     c.heard = mine;
     mine.catch(() => {});
@@ -504,6 +546,7 @@ async function hear(r, j, c) {
     c.words = onVideo.filter((w) => w.start >= c.start - 0.05 && w.start < c.end - 0.05).map((w) => ({ text: w.text, start: Math.max(0, w.start - c.start), end: w.end - c.start }));
     c.captions = buildCaptions(c.words, { vertical: r.vertical, duration: c.end - c.start, font: r.o.font, big: r.o.big });
     c.title = firstPhrase(c.words);
+    keep(r, j);
   } finally { c.hearing = false; }
 }
 
@@ -531,9 +574,10 @@ async function render(r, j, c) {
   });
   c.state = 'done';
   c.kept ||= {};
+  c.versions = versions;
   for (const v of versions) {
     const blob = c.files[v].blob;
-    keeping = keeping.then(async () => { c.kept[v] = await remember(blob, cutName(c, v, r, j), { replace: c.kept[v] }); });
+    keeping = keeping.then(async () => { c.kept[v] = await remember(blob, cutName(c, v, r, j), { replace: c.kept[v] }); keep(r, j); });
   }
 }
 let keeping = Promise.resolve(); // um de cada vez, na ordem
@@ -616,8 +660,10 @@ async function redo(c, other) {
     if (!next) { toast('Não sobrou outro trecho deste tamanho no vídeo.'); return; }
     Object.assign(c, next, { words: null, captions: null, title: '', note: '', error: '', kept: {} });
   }
-  Object.assign(c, { state: 'wait', files: {}, pct: 0 });
+  Object.assign(c, { state: 'wait', files: {}, pct: 0, versions: null });
   r.busy = true; r.stopped = false;
+  latest = r;
+  keep(r, j);
   renderCuts();
   try {
     if (other) await processCuts(r, j, [c]); else await render(r, j, c);
@@ -650,4 +696,5 @@ $('cutForm').addEventListener('submit', (e) => {
   begin({ url: v.value.trim() }, a.value.trim() ? { url: a.value.trim() } : null);
   v.value = ''; a.value = '';
 });
+offerResume();
 window.addEventListener('beforeunload', (e) => { if (run?.busy) e.preventDefault(); });

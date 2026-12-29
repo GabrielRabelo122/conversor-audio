@@ -191,6 +191,10 @@ input[type=range] { flex: 1; width: 100%; min-width: 0; accent-color: var(--go);
 .work { background: var(--card); border-radius: 20px; padding: 26px; margin-top: 8px; }
 .work small { color: var(--soft); font-variant-numeric: tabular-nums; }
 .work p { margin-top: 10px; color: var(--soft); max-width: 62ch; }
+.resume { width: min(620px, 100%); margin-bottom: 18px; }
+.resume[hidden] { display: none; }
+.resume .acts { justify-content: center; }
+.resume p { margin-inline: auto; overflow-wrap: anywhere; }
 .work video { width: min(560px, 100%); border-radius: 14px; margin-top: 16px; display: block; background: #000; }
 .work .acts { margin-top: 18px; flex-wrap: wrap; }
 .words { display: grid; gap: 8px; }
