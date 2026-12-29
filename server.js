@@ -58,8 +58,11 @@ export function createServer({ workspace, port = 0, host = '127.0.0.1', driveBas
   return { server, store, close };
 }
 
+// Site oficial no Netlify. Outros endereços entram por ALLOWED_ORIGINS.
+const SITE = 'https://comunicacao-conviva.netlify.app';
+
 function allowedOrigins() {
-  return (process.env.ALLOWED_ORIGINS || '')
+  return `${SITE},${process.env.ALLOWED_ORIGINS || ''}`
     .split(',')
     .map((o) => o.trim().replace(/\/$/, ''))
     .filter(Boolean);
