@@ -58,9 +58,16 @@
         <label><span>Link do áudio da mesa <i>se tiver</i></span><input id="cutAudioUrl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="drive.google.com/…"></label>
         <button class="btn go full">Continuar</button>
       </form>
+      <p class="hint" id="voiceHint" hidden></p>
     </section>
     <section id="cutWork" aria-label="Cortes" hidden></section>
   </main>
+
+  <section class="recent" id="recent" aria-labelledby="recentTitle" hidden>
+    <h2 id="recentTitle">Últimos arquivos</h2>
+    <p>Os 15 mais recentes ficam guardados neste navegador, mesmo se você fechar a página.</p>
+    <ul></ul>
+  </section>
 
   <footer id="tagline">Tudo é feito no seu aparelho. Links do Drive (e a saída em Opus) passam pelo servidor e são apagados depois.</footer>
   <dialog id="sheet" autofocus aria-labelledby="sheetTitle"></dialog>

@@ -3,6 +3,8 @@ import { createLocalAudio, LocalUnavailable } from '/local-audio.js';
 import { fetchDriveFile } from '/video/drive-link.js';
 import { outputName, MediaError } from '/shared/media.js';
 import { FORMATS, planFromMeta, quantizeKbps } from '/shared/planner.js';
+import { remember } from '/history.js';
+import { planVideo, SIZES } from '/video/compress.js';
 import { h, choices, toggle, openSheet, closeSheet, refreshSheet, tickSheet, sheetView, bindHand, toast, isVideoFile, sizeText, saveUrl } from '/ui.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -19,7 +21,7 @@ const MAX_UPLOAD = 4 * 1024 ** 3;
 const UPLOAD_CONCURRENCY = 2;
 const VIDEO_FORMATS = { mp4: 'MP4', mov: 'MOV', som: 'Só o som', webm: 'WebM', mkv: 'MKV' };
 
-const defaults = { format: 'mp3', quality: 'balanced', customKbps: 192, targetOn: false, targetMB: 45, keepMetadata: true, video: 'mp4', height: 0 };
+const defaults = { format: 'mp3', quality: 'balanced', customKbps: 192, targetOn: false, targetMB: 45, keepMetadata: true, video: 'mp4', height: 0, size: 'igual', videoMB: 100 };
 const settings = loadSettings();
 
 const files = new Map();
@@ -40,6 +42,7 @@ function loadSettings() {
     const s = { ...defaults, ...JSON.parse(localStorage.getItem(STORE_KEY) || '{}') };
     if (!FORMATS[s.format]) s.format = defaults.format;
     if (!VIDEO_FORMATS[s.video]) s.video = defaults.video;
+    if (!SIZES[s.size]) s.size = defaults.size;
     return s;
   } catch {
     return { ...defaults };
@@ -59,7 +62,7 @@ const audioSettings = (over = {}) => ({
 function wanted(asVideo) {
   if (!asVideo) return { audio: audioSettings() };
   if (settings.video === 'som') return { audio: { format: 'mp3', quality: 'balanced', customKbps: 192, targetMB: null, keepMetadata: true } };
-  return { video: settings.video, height: settings.height };
+  return { video: settings.video, height: settings.height, size: settings.size, targetMB: settings.videoMB };
 }
 const wantLabel = (w) => (w.video ? VIDEO_FORMATS[w.video] : FORMATS[w.audio.format].label);
 
@@ -67,6 +70,12 @@ const wantLabel = (w) => (w.video ? VIDEO_FORMATS[w.video] : FORMATS[w.audio.for
 
 let more = false;     // mais formatos
 let advanced = false; // mais opções
+
+/** Quanto o vídeo vai pesar com a opção escolhida (null: sem comprimir ou ainda lendo). */
+function videoPlan(entry, want) {
+  if (!entry.meta?.video || want.size === 'igual') return null;
+  return planVideo({ size: entry.size, duration: entry.meta.duration, hasAudio: entry.meta.hasAudio, ...entry.meta.video }, { mode: want.size, targetMB: want.targetMB, height: want.height });
+}
 
 const looksVideo = (e) => (e.meta ? !!e.meta.video : isVideoFile(e.file || { name: e.name }));
 
@@ -127,12 +136,34 @@ function askFormat(entries) {
   };
   const showWarn = () => { const w = document.getElementById('sheetWarn'); w.textContent = warnText(); w.hidden = !w.textContent; };
 
+  const videoTotal = (mode) => alive().reduce((s, e) => s + (videoPlan(e, { ...wanted(true), size: mode })?.bytes || 0), 0);
+  const videoNote = () => {
+    if (settings.size === 'igual') return '';
+    const notes = alive().map((e) => videoPlan(e, wanted(true))?.note).filter(Boolean);
+    return notes[0] || (settings.size === 'leve' ? 'A imagem fica quase igual à do original.' : settings.size === 'bem' ? 'Boa para WhatsApp e celular. Numa tela grande dá para notar a diferença.' : '');
+  };
+  const showNote = () => { const w = document.getElementById('videoNote'); w.textContent = videoNote(); w.hidden = !w.textContent; };
+
   const videoBody = () => {
     const extra = ['webm', 'mkv'];
     const showMore = more || extra.includes(settings.video);
     const out = [h('h2', { text: 'Converter para qual formato?' }),
       choices('Formato', [['mp4', 'MP4', 'abre em tudo'], ['mov', 'MOV', 'para editar na Apple'], ['som', 'Só o som', 'em MP3'], ...(showMore ? [['webm', 'WebM', 'para sites'], ['mkv', 'MKV', 'para guardar']] : [])], settings.video, (v) => set('video', v)),
       h('button', { type: 'button', class: 'more', 'data-key': 'mais', 'aria-expanded': String(showMore), onclick: () => { more = !more; refreshSheet(); }, text: showMore ? 'Menos opções' : 'Mais opções' })];
+    if (settings.video !== 'som') {
+      const about = (mode) => { const t = videoTotal(mode); return t ? `cerca de ${sizeText(t)}` : ''; };
+      out.push(h('h3', { text: 'Tamanho do arquivo' }), choices('Tamanho do arquivo', [
+        ['igual', SIZES.igual, 'não comprime'], ['leve', SIZES.leve, about('leve') || 'imagem quase igual'],
+        ['bem', SIZES.bem, about('bem') || 'para enviar'], ['limite', SIZES.limite, 'você escolhe os MB'],
+      ], settings.size, (v) => set('size', v), { cols: 2 }));
+      if (settings.size === 'limite') {
+        out.push(h('label', { class: 'num' }, alive().length > 1 ? 'Cada vídeo com no máximo' : 'No máximo', h('input', {
+          type: 'number', id: 'videoMB', min: 1, max: 4000, step: 1, inputmode: 'numeric', value: settings.videoMB, 'data-key': 'vmb',
+          oninput: (e) => { const v = Math.round(Number(e.target.value)); if (v >= 1 && v <= 4000) { settings.videoMB = v; saveSettings(); showNote(); } },
+        }), 'MB'));
+      }
+      out.push(h('p', { class: 'warn', id: 'videoNote', hidden: !videoNote(), text: videoNote() }));
+    }
     if (settings.video !== 'som' && (more || settings.height)) out.push(h('h3', { text: 'Tamanho da imagem' }), choices('Tamanho da imagem', [[0, 'Original'], [1080, '1080p'], [720, '720p'], [480, '480p']], settings.height, (v) => set('height', v), { cols: 4 }));
     return out;
   };
@@ -503,7 +534,7 @@ const originalUrl = (entry) => entry.localUrl || (entry.serverId ? `${API}/api/f
 async function startLocalJob(entry, want, plan) {
   const job = {
     id: `local-${++uid}`, local: true, want, status: 'queued', progress: 0, speed: null, error: null, plan,
-    outputName: want.video ? `${entry.name.replace(/\.[^.]+$/, '')} (convertido).${want.video}` : outputName(entry.name, plan.ext, want.audio),
+    outputName: want.video ? `${entry.name.replace(/\.[^.]+$/, '')} (${want.size === 'igual' ? 'convertido' : 'comprimido'}).${want.video}` : outputName(entry.name, plan.ext, want.audio),
     outputSize: null, durationSec: entry.meta.duration,
   };
   if (entry.job?.url) URL.revokeObjectURL(entry.job.url);
@@ -512,9 +543,10 @@ async function startLocalJob(entry, want, plan) {
   renderRow(entry);
   try {
     const info = entry.meta.video;
+    const small = want.video && videoPlan(entry, want);
     const blob = await local.convert({
       file: entry.file, plan, meta: entry.meta, duration: entry.meta.duration,
-      video: want.video && { info, format: want.video, height: want.height, quality: info.vcodec === 'h264' && !want.height ? 'original' : 'alta', speed: 'equilibrada' },
+      video: want.video && { info, format: want.video, height: want.height, quality: info.vcodec === 'h264' && !want.height && !small ? 'original' : 'alta', speed: 'equilibrada', ...(small && { height: small.height, videoBitrate: small.videoBitrate, audioBitrate: small.audioBitrate, limitBytes: want.size === 'limite' ? want.targetMB * 1e6 : 0 }) },
       onUpdate: ({ outSeconds, speed }) => {
         job.status = 'running';
         job.progress = Math.min(1, outSeconds / (job.durationSec || Infinity));
@@ -525,6 +557,7 @@ async function startLocalJob(entry, want, plan) {
     if (entry.removed) return;
     Object.assign(job, { status: 'done', progress: 1, outputSize: blob.size, url: URL.createObjectURL(blob) });
     renderRow(entry);
+    remember(blob, job.outputName);
   } catch (err) {
     if (entry.removed) return;
     if (err instanceof LocalUnavailable && want.audio) return startServerJob(entry, want);
@@ -583,11 +616,20 @@ async function pollJobs() {
     try {
       const res = await api(`${API}/api/jobs/${entry.job.id}`);
       entry.job = { ...res.job, want: entry.job.want };
+      if (entry.job.status === 'done') keepFromServer(entry.job);
     } catch (err) {
       entry.job = { ...entry.job, status: 'error', error: err.message };
     }
     renderRow(entry);
   }));
+}
+
+/** O servidor apaga depois de um tempo; a cópia fica nos últimos arquivos. */
+async function keepFromServer(job) {
+  try {
+    const res = await fetch(`${API}/api/jobs/${job.id}/download`);
+    if (res.ok) await remember(await res.blob(), job.outputName);
+  } catch (err) { console.warn('Últimos arquivos:', err); }
 }
 
 async function cancelJob(entry) {

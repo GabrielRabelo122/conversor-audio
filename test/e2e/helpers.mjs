@@ -8,6 +8,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../server.js';
 
+// O motor de legenda de verdade tem 250 MB: nos testes de tela ele já está "baixado".
+const MODEL = 'export const getModel = async () => {}; export const modelProgress = () => null; export const onModel = () => {};';
+
 export const FIX = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 export const ff = (...a) => execFileSync('ffmpeg', ['-v', 'error', '-y', ...a]);
 export const probe = (f) => JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_format', '-show_streams', '-of', 'json', f]).toString());
@@ -46,6 +49,7 @@ export async function setup(name, driveFiles = {}) {
     async page(url = '/', viewport = { width: 1280, height: 860 }) {
       const p = await (await browser.newContext({ locale: 'pt-BR', viewport })).newPage();
       p.setDefaultTimeout(30000);
+      await p.route('**/model-store.js', (r) => r.fulfill({ body: MODEL, contentType: 'text/javascript' }));
       p.on('pageerror', (e) => errors.push(e.message));
       p.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
       await p.goto(t.base + url);

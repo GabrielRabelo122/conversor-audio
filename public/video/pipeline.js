@@ -331,7 +331,7 @@ export const CONVERT_FORMATS = {
 /** Dá para só trocar o contêiner, sem recodificar? Instantâneo e sem perda. */
 export function canRemux(info, { format, quality, height = 0 }) {
   return quality === 'original' && format !== 'webm' && info?.vcodec === 'h264'
-    && (!height || (info.height > 0 && info.height <= height));
+    && (!height || (info.height > 0 && Math.min(info.height, info.width || Infinity) <= height));
 }
 
 export function buildRemuxArgs({ input, out, info, format }) {
@@ -341,19 +341,21 @@ export function buildRemuxArgs({ input, out, info, format }) {
 }
 
 // 'rapida' usa a predefinição mais veloz do x264: cerca de 2,5x mais rápido, mas o arquivo fica bem maior.
-export function buildConvertArgs({ input, out, format, quality = 'media', height = 0, speed = 'equilibrada' }) {
+export function buildConvertArgs({ input, out, format, quality = 'media', height = 0, speed = 'equilibrada', videoBitrate = 0, audioBitrate = 0 }) {
   const f = CONVERT_FORMATS[format];
   const crf = { original: 18, alta: 20, media: 24, baixa: 29 }[quality] ?? 24;
   const preset = speed === 'equilibrada' ? 'veryfast' : 'ultrafast';
   const args = ['-v', 'error', '-stats', '-i', input, '-map', '0:v:0?', '-map', '0:a:0?'];
   const vf = [];
-  if (height) vf.push(`scale=-2:'min(${height},ih)'`);
+  if (height) vf.push(`scale='if(gt(iw,ih),-2,trunc(min(${height},iw)/2)*2)':'if(gt(iw,ih),trunc(min(${height},ih)/2)*2,-2)'`);
   if (vf.length) args.push('-vf', vf.join(','));
-  args.push('-c:v', ...f.v.map((x) => (x === 'veryfast' ? preset : x)), '-crf', String(f.crf && format === 'webm' ? crf + 6 : crf));
+  args.push('-c:v', ...f.v.map((x) => (x === 'veryfast' ? preset : x)).filter((x, i, all) => !(videoBitrate && (x === '-b:v' || all[i - 1] === '-b:v'))));
+  if (videoBitrate) args.push('-b:v', String(videoBitrate), '-maxrate', String(Math.round(videoBitrate * 1.5)), '-bufsize', String(videoBitrate * 3));
+  else args.push('-crf', String(f.crf && format === 'webm' ? crf + 6 : crf));
   // Motor com várias threads: o lookahead paralelo do x264 derruba o WebAssembly neste preset.
   // Com uma thread só no lookahead, o resultado é igual e a conversão continua rápida.
   if (f.v[0] === 'libx264' && preset === 'veryfast') args.push('-x264-params', 'lookahead-threads=1:sliced-threads=0');
-  args.push('-c:a', ...f.a, ...f.extra, '-y', out);
+  args.push('-c:a', ...f.a.map((x) => (audioBitrate && x === '160k' ? String(audioBitrate) : x)), ...f.extra, '-y', out);
   return args;
 }
 

@@ -9,6 +9,8 @@ import { createTranscriber } from './transcribe-client.js';
 import { buildCaptions, drawCaption, cleanLook, styleLook, fontUrl, fontFamily, logoSpot, FONTS, MARKS, STYLES, COLORS } from './captions.js';
 import { fetchDriveFile } from './drive-link.js';
 import { makeZip } from './zip.js';
+import { getModel, modelProgress, onModel } from './model-store.js';
+import { remember } from '/history.js';
 import { h, choices, toggle, openSheet, closeSheet, refreshSheet, tickSheet, sheetView, bindHand, toast, isVideoFile, sizeText, saveUrl } from '/ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -378,8 +380,10 @@ async function makeWhole(r, j) {
   const file = await exportWhole(native, engine, j.video.file, j.sound.file, j.info, j.sync, { onProgress: (f) => showStep('Colocando o som da mesa', `${Math.round(f * 100)}%`, f) });
   alive(r);
   const url = URL.createObjectURL(file); r.urls.push(url);
+  const name = `${baseName(j.video.name)} (som da mesa).mp4`;
+  remember(file, name);
   box(h('div', { class: 'work' }, h('h2', { text: 'Pronto, com o som da mesa' }), h('small', { text: `${clock(j.info.duration)}, ${sizeText(file.size)}` }), h('video', { src: url, controls: true, playsinline: true }),
-    h('div', { class: 'acts' }, h('a', { class: 'btn go', href: url, download: `${baseName(j.video.name)} (som da mesa).mp4`, text: 'Baixar vídeo' }), h('button', { type: 'button', class: 'btn', text: 'Fazer cortes', onclick: () => { opts.goal = 'cortes'; ask(); } }), h('button', { type: 'button', class: 'btn', text: 'Outro vídeo', onclick: leave }))));
+    h('div', { class: 'acts' }, h('a', { class: 'btn go', href: url, download: name, text: 'Baixar vídeo' }), h('button', { type: 'button', class: 'btn', text: 'Fazer cortes', onclick: () => { opts.goal = 'cortes'; ask(); } }), h('button', { type: 'button', class: 'btn', text: 'Outro vídeo', onclick: leave }))));
 }
 
 /** Som de um trecho, pronto para o vídeo: da mesa, quando ela cobre o trecho, ou da câmera. */
@@ -438,18 +442,34 @@ async function processCuts(r, j, cuts) {
 }
 
 // O motor de legenda demora para abrir: fica aberto enquanto o mesmo vídeo estiver na tela.
-let voice = null; // { tr, ready, pct }
+let voice = null; // { tr, ready }
 
 function openVoice() {
   if (voice) return voice;
-  const v = { pct: null };
-  v.tr = createTranscriber({ onProgress: (f, file) => { if (/onnx/.test(file || '')) { v.pct = f; if (run?.busy) renderCuts(); } } });
-  v.ready = v.tr.load().then(() => { v.pct = null; });
+  const v = {};
+  v.tr = createTranscriber();
+  v.ready = getModel().then(() => v.tr.load());
   v.ready.catch(() => { if (voice === v) closeVoice(); });
   voice = v;
   return v;
 }
 function closeVoice() { const v = voice; voice = null; v?.tr.close(); }
+
+// O download segue sozinho, mesmo cancelando ou trocando de vídeo. Começa ao abrir a aba, para já estar pronto na hora de gerar.
+const megas = (p) => `${Math.floor((p.got / p.total) * 100)}% (${Math.round(p.got / 1e6)} de ${Math.round(p.total / 1e6)} MB)`;
+onModel((p) => {
+  const e = $('voiceHint');
+  e.hidden = !p;
+  if (p) e.textContent = `Preparando as legendas, só na primeira vez: ${megas(p)}. Pode continuar usando.`;
+  if (run?.busy) for (const c of run.cuts) if (c.hearing) tickCut(c);
+});
+function fetchEarly() {
+  const net = navigator.connection;
+  if (location.hash !== '#cortar' || opts.caption === 'sem' || net?.saveData || net?.type === 'cellular') return;
+  getModel().catch((err) => console.warn('Motor de legenda:', err));
+}
+window.addEventListener('hashchange', fetchEarly);
+fetchEarly();
 
 /** Já baixou o motor de legenda alguma vez? Só então ele é aberto antes de a pessoa mandar gerar. */
 async function voiceStored() {
@@ -458,6 +478,7 @@ async function voiceStored() {
 
 async function hear(r, j, c) {
   alive(r);
+  if (r.mute) return;
   c.hearing = true; renderCuts();
   try {
     const useSound = j.sound && covers(j.sync, c);
@@ -473,8 +494,9 @@ async function hear(r, j, c) {
     const pcm = await listen(native, engine, src, { start: from, len, sr: SAMPLE_RATE });
     alive(r);
     const v = openVoice();
-    await v.ready;
+    await Promise.race([v.ready, new Promise((ok) => { r.unmute = ok; })]);
     alive(r);
+    if (r.mute) return;
     const words = await transcribeAudio(pcm, { asrPiece: (a) => v.tr.run(a), shouldStop: () => r.stopped });
     alive(r);
     const onVideo = toVideoTimeline(words, { offsetSec: offset, rate, windowStart: from, duration: j.info.duration });
@@ -494,7 +516,7 @@ async function render(r, j, c) {
   if (r.o.caption !== 'sem' && c.captions?.length) versions.push('com');
   if (r.o.caption !== 'com' || !versions.length) versions.push('sem');
   if (versions.includes('com')) r.font ||= { bytes: await bytesOf(fontUrl(r.o.font)) };
-  if (r.o.caption !== 'sem' && !c.captions?.length && !c.note) c.note = 'Sem fala neste trecho: saiu sem legenda.';
+  if (r.o.caption !== 'sem' && !c.captions?.length && !c.note) c.note = r.mute ? 'Saiu sem legenda, como você pediu.' : 'Sem fala neste trecho: saiu sem legenda.';
   const made = await exportCut(native, engine, j.video.file, c, {
     versions: versions.map((v) => ({ captions: v === 'com' ? c.captions : null })), sound: await soundOf(j, c),
     vertical: r.vertical, frame: r.o.frame, info: j.info, logo: r.logo, font: r.font, look: cleanLook(r.o),
@@ -508,20 +530,26 @@ async function render(r, j, c) {
     r.urls.push(c.files[v].url);
   });
   c.state = 'done';
+  c.kept ||= {};
+  for (const v of versions) {
+    const blob = c.files[v].blob;
+    keeping = keeping.then(async () => { c.kept[v] = await remember(blob, cutName(c, v, r, j), { replace: c.kept[v] }); });
+  }
 }
+let keeping = Promise.resolve(); // um de cada vez, na ordem
 
 // ---------- Resultado ----------
 
-function cutName(c, v) {
-  const n = String(run.cuts.indexOf(c) + 1).padStart(2, '0');
+function cutName(c, v, r = run, j = job) {
+  const n = String(r.cuts.indexOf(c) + 1).padStart(2, '0');
   const t = slugify(c.title || '');
-  return `${baseName(job.video.name)} - corte ${n}${t ? ` - ${t}` : ''}${run.o.caption === 'duas' ? (v === 'com' ? ' (com legenda)' : ' (sem legenda)') : ''}.mp4`;
+  return `${baseName(j.video.name)} - corte ${n}${t ? ` - ${t}` : ''}${r.o.caption === 'duas' ? (v === 'com' ? ' (com legenda)' : ' (sem legenda)') : ''}.mp4`;
 }
 
 function stateText(c) {
   if (run.stopped) return 'Cancelado';
   if (c.state === 'doing') return `Gerando… ${Math.round((c.pct || 0) * 100)}%`;
-  if (c.hearing && voice?.pct != null) return `Baixando o motor de legenda, só na primeira vez… ${Math.round(voice.pct * 100)}%`;
+  if (c.hearing && modelProgress()) return `Baixando as legendas, só na primeira vez: ${megas(modelProgress())}`;
   if (c.hearing) return 'Ouvindo a fala para a legenda…';
   return 'Na fila';
 }
@@ -557,7 +585,7 @@ function renderCuts() {
   const files = done.reduce((s, c) => s + Object.keys(c.files).length, 0);
   const small = run.busy ? `${done.length} de ${n} prontos. Deixe esta aba aberta.` : n < run.o.n ? `O vídeo só tinha espaço para ${n}.` : '';
   const bar = h('div', { class: 'line' }, h('div', {}, h('h2', { text: title }), h('small', { class: 'hint', role: 'status', text: small })),
-    h('div', { class: 'acts' }, run.busy ? h('button', { type: 'button', class: 'btn', text: 'Cancelar', onclick: stop })
+    h('div', { class: 'acts' }, run.busy ? [modelProgress() && run.o.caption !== 'sem' && !run.mute && !done.length ? h('button', { type: 'button', class: 'btn', text: 'Fazer sem legenda', onclick: () => { run.mute = true; run.unmute?.(); renderCuts(); } }) : null, h('button', { type: 'button', class: 'btn', text: 'Cancelar', onclick: stop })]
       : [h('button', { type: 'button', class: 'btn', text: 'Mudar opções', onclick: ask }), h('button', { type: 'button', class: 'btn', text: 'Outro vídeo', onclick: leave }), files > 1 ? h('button', { type: 'button', class: 'btn go', id: 'saveCuts', text: 'Baixar todos', onclick: saveAll }) : null]));
   const work = $('cutWork');
   let grid = work.querySelector('.cuts');
@@ -586,7 +614,7 @@ async function redo(c, other) {
     r.seen = [...(r.seen || []), { start: c.start, end: c.end }];
     const [next] = pickCuts(j.info.duration, { n: 1, ...r.limits, pauses: j.pauses, pcm: j.pcm, avoid: [...r.seen, ...r.cuts] });
     if (!next) { toast('Não sobrou outro trecho deste tamanho no vídeo.'); return; }
-    Object.assign(c, next, { words: null, captions: null, title: '', note: '', error: '' });
+    Object.assign(c, next, { words: null, captions: null, title: '', note: '', error: '', kept: {} });
   }
   Object.assign(c, { state: 'wait', files: {}, pct: 0 });
   r.busy = true; r.stopped = false;

@@ -137,7 +137,7 @@ async function computer() {
   await p.click('[data-key=menos]');
   await p.click('#sheetGo');
   await until(p, '#cutWork h2', '1 corte pronto', 50000);
-  check('só o vídeo, sem mesa, com logo e legenda', await p.locator('.cut a[download]').count() === 1 && await p.locator('text=/sem legenda/').count() === 0);
+  check('só o vídeo, sem mesa, com logo e legenda', await p.locator('.cut a[download]').count() === 1 && await p.locator('.cut').locator('text=/sem legenda/').count() === 0);
   await p.click('text=Outro vídeo');
   check('sem erros na página', !t.errors.length, t.errors.join(' | '));
 }

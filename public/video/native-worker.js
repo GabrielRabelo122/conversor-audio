@@ -232,13 +232,20 @@ async function whole({ file, sound, sync, duration, name, codec = 'aac' }) {
 const FORMATS = { mp4: Mp4OutputFormat, mov: MovOutputFormat, mkv: MkvOutputFormat, webm: WebMOutputFormat };
 
 /** Troca de formato ou de tamanho. O que já serve é copiado; o resto usa o codificador do computador. */
-async function convert({ file, format, height, bitrate, copy, name }) {
+async function convert({ file, format, height, bitrate, audioBitrate = 160000, copy, name }) {
   const input = open(file);
   try {
     const disk = await diskTarget(name);
     const output = new Output({ format: format === 'mp4' ? new Mp4OutputFormat({ fastStart: false }) : new FORMATS[format](), target: disk.target });
-    const video = copy ? {} : { codec: format === 'webm' ? 'vp8' : 'avc', bitrate, ...(height ? { height } : {}) };
-    const conv = await Conversion.init({ input, output, video, audio: { bitrate: 160000 }, showWarnings: false });
+    // `height` é o lado menor: vídeo em pé diminui pela largura.
+    let size = {};
+    if (height && !copy) {
+      const t = await input.getPrimaryVideoTrack();
+      const [w, h] = [await t.getDisplayWidth(), await t.getDisplayHeight()];
+      if (Math.min(w, h) > height) size = w < h ? { width: height } : { height };
+    }
+    const video = copy ? {} : { codec: format === 'webm' ? 'vp8' : 'avc', bitrate, ...size };
+    const conv = await Conversion.init({ input, output, video, audio: audioBitrate ? { bitrate: audioBitrate } : {}, showWarnings: false });
     // Perder o som ou a imagem nunca é aceitável: nesse caso o FFmpeg faz.
     const lost = conv.discardedTracks.filter((d) => ['video', 'audio'].includes(d.track.type) && d.reason !== 'max_track_count_of_type_reached' && d.reason !== 'max_track_count_reached');
     if (!conv.isValid || lost.length || !conv.utilizedTracks.some((x) => x.type === 'video')) throw new Error('unsupported');

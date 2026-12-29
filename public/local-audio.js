@@ -101,13 +101,19 @@ export function createLocalAudio({ onStatus }) {
   async function runVideo(job) {
     const v = job.video;
     const { width = 1920, height = 1080 } = v.info;
-    const h = v.height && v.height < height ? v.height : height;
+    const small = Math.min(width, height);
+    const h = v.height && v.height < small ? v.height : small;
     // Cerca de 0,1 bit por ponto da imagem a 30 quadros: boa qualidade em H.264, sem inflar um original já leve.
-    const fair = Math.max(1.5e6, Math.min(4e7, width * (h / height) * h * 30 * 0.13));
+    const fair = Math.max(1.5e6, Math.min(4e7, width * height * (h / small) ** 2 * 30 * 0.13));
     const source = (job.file.size * 8) / Math.max(1, job.duration);
     try {
       const copy = canRemux(v.info, v);
-      return await native.convert({ file: job.file, format: v.format, height: h < height ? h : 0, copy, bitrate: Math.round(Math.min(fair, Math.max(1.5e6, source * 1.3))) }, { onProgress: reporter(job) });
+      const make = (bitrate) => native.convert({ file: job.file, format: v.format, height: h < small ? h : 0, copy, audioBitrate: v.audioBitrate, bitrate }, { onProgress: reporter(job) });
+      const bitrate = v.videoBitrate || Math.round(Math.min(fair, Math.max(1.5e6, source * 1.3)));
+      const out = await make(bitrate);
+      // Algumas placas de vídeo gastam mais do que foi pedido: refaz uma vez, com a taxa corrigida.
+      if (v.limitBytes && out.size > v.limitBytes && !job.cancelled) return await make(Math.round(bitrate * (v.limitBytes / out.size) * 0.92));
+      return out;
     } catch (err) {
       if (job.cancelled || !(err instanceof Unsupported)) throw err;
       console.info('Conversão pelo caminho compatível:', err.message);

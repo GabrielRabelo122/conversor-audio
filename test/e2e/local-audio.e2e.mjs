@@ -73,6 +73,41 @@ await t.run(async () => {
     const v = probe(t.file(`v-${key}`)).streams.find((s) => s.codec_type === 'video');
     check(`vídeo para ${label}`, vcodec ? new RegExp(vcodec).test(v.codec_name) && v.height === h : !v && name.endsWith('.mp3'), `${name} ${ms} ms`);
   }
+  // Comprimir: cada opção menor que a anterior, som e duração mantidos, limite respeitado.
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=25:d=12', '-f', 'lavfi', '-i', 'sine=d=12', '-vf', 'noise=alls=12:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '8M', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', t.file('Pesado.mp4'));
+  await p.setInputFiles('#fileInput', t.file('Pesado.mp4'));
+  const sizes = [fs.statSync(t.file('Pesado.mp4')).size];
+  for (const key of ['leve', 'bem', 'limite']) {
+    if (key !== 'leve') await open();
+    await pick(p, `Tamanho do arquivo:${key}`);
+    if (key === 'limite') await p.fill('#videoMB', '1');
+    if (key === 'leve') await t.shot(p, 'video-size');
+    await p.click('#sheetGo');
+    await until(p, '.file:first-child .status', '^Pronto em MP4.*menor');
+    const name = await t.save(p, '.file:first-child a[download]', `c-${key}.mp4`);
+    const got = probe(t.file(`c-${key}.mp4`));
+    const size = fs.statSync(t.file(`c-${key}.mp4`)).size;
+    ff('-i', t.file(`c-${key}.mp4`), '-f', 'null', '-');
+    check(`comprimir (${key})`, size < sizes.at(-1) && Math.abs(got.format.duration - 12) < 0.3 && got.streams.length === 2 && name.includes('comprimido') && (key !== 'limite' || size <= 1e6), `${sizes[0]} → ${size}, ${got.streams.find((s) => s.height)?.height}p`);
+    sizes.push(size);
+  }
+
+  // Últimos arquivos: continuam depois de reabrir, no máximo 15, e dá para excluir.
+  const recent = p.locator('#recent li');
+  const before = await recent.count();
+  await p.reload();
+  await recent.first().waitFor();
+  check('últimos arquivos sobrevivem a fechar a página', before > 3 && await recent.count() === before && (await recent.first().innerText()).includes('Pesado (comprimido)'), `${before}`);
+  await t.save(p, recent.first().locator('a[download]'), 'guardado.mp4');
+  check('arquivo guardado baixa igual', fs.readFileSync(t.file('guardado.mp4')).equals(fs.readFileSync(t.file('c-limite.mp4'))));
+  await t.shot(p, 'recent');
+  await recent.first().locator('text=Excluir').click();
+  await recent.first().locator('text=Excluir mesmo?').click();
+  await p.waitForFunction((n) => document.querySelectorAll('#recent li').length === n, before - 1);
+  check('exclui um', true);
+  await p.evaluate(async () => { const { remember } = await import('/history.js'); for (let i = 0; i < 18; i++) await remember(new Blob(['x']), `t${i}.mp3`); });
+  check('guarda só os 15 mais recentes', await recent.count() === 15 && (await recent.first().innerText()).includes('t17.mp3'));
+
   await p.setInputFiles('#fileInput', [t.file('Culto.mp4'), path.join(FIX, 'src.wav')]);
   check('vídeo e áudio juntos: opções de áudio', await p.isVisible('[data-key="Formato:wav"]'));
   await p.keyboard.press('Escape');

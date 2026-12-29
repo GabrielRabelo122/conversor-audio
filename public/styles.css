@@ -32,6 +32,14 @@ nav a { padding: 11px 16px; border-radius: 99px; font-weight: 550; color: var(--
 nav a:hover { color: var(--ink); }
 nav a[aria-current] { background: var(--card); color: var(--ink); }
 main { overflow-x: clip; flex: 1; width: min(1080px, 100%); margin: 0 auto; padding: 16px 24px 48px; }
+.recent { width: min(1080px, 100%); margin: 0 auto; padding: 0 24px 48px; }
+.recent[hidden] { display: none; }
+.recent > p { color: var(--soft); font-size: 15px; margin-top: 4px; }
+.recent li { background: var(--card); border-radius: 16px; padding: 14px 18px; margin-top: 8px; }
+.recent li .btn { padding: 10px 16px; }
+.recent .see { margin-top: 14px; }
+.recent video { display: block; max-width: 100%; max-height: 60vh; border-radius: 12px; }
+.recent audio { width: 100%; }
 footer { padding: 0 24px 28px; text-align: center; color: var(--soft); font-size: 14px; }
 .alert { width: min(1032px, calc(100% - 32px)); margin: 0 auto 8px; background: #6b2a1f; border-radius: 14px; padding: 12px 18px; }
 
@@ -195,6 +203,7 @@ input[type=range] { flex: 1; width: 100%; min-width: 0; accent-color: var(--go);
   nav { width: 100%; margin: 0; }
   nav a { flex: 1; text-align: center; padding: 11px 9px; font-size: 15px; }
   main { padding: 24px 16px 36px; }
+  .recent { padding: 0 16px 36px; }
   .hand, .hand.low, .has-files .hand { width: 112%; margin: 0 -6%; }
   .has-files .hand h1 { font-size: 20px; }
   .two { grid-template-columns: 1fr; }
