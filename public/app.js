@@ -592,6 +592,7 @@ async function startServerJob(entry, want) {
     const res = await api(API + '/api/jobs', { method: 'POST', body: { fileId: entry.serverId, settings: want.audio } });
     entry.job = { ...res.job, want };
     entry.error = null;
+    addPending(res.job);
   } catch (err) {
     entry.job = null;
     entry.status = 'error';
@@ -617,6 +618,7 @@ async function pollJobs() {
       const res = await api(`${API}/api/jobs/${entry.job.id}`);
       entry.job = { ...res.job, want: entry.job.want };
       if (entry.job.status === 'done') keepFromServer(entry.job);
+      else if (!isActive(entry)) forgetPending(entry.job.id);
     } catch (err) {
       entry.job = { ...entry.job, status: 'error', error: err.message };
     }
@@ -624,12 +626,39 @@ async function pollJobs() {
   }));
 }
 
+// Conversões feitas no servidor: anotadas até a cópia chegar aqui, mesmo se a página fechar antes.
+const PENDING = 'comunicacao-conviva:no-servidor';
+const pending = () => { try { return JSON.parse(localStorage.getItem(PENDING)) || []; } catch { return []; } };
+const setPending = (list) => { try { localStorage.setItem(PENDING, JSON.stringify(list.slice(-15))); } catch { /* modo privado */ } };
+const forgetPending = (id) => setPending(pending().filter((p) => p.id !== id));
+const addPending = (job) => setPending([...pending(), { id: job.id, name: job.outputName }]);
+const fetching = new Set();
+
 /** O servidor apaga depois de um tempo; a cópia fica nos últimos arquivos. */
 async function keepFromServer(job) {
+  if (fetching.has(job.id)) return;
+  fetching.add(job.id);
   try {
     const res = await fetch(`${API}/api/jobs/${job.id}/download`);
-    if (res.ok) await remember(await res.blob(), job.outputName);
-  } catch (err) { console.warn('Últimos arquivos:', err); }
+    if (res.ok) await remember(await res.blob(), job.outputName, { id: `servidor-${job.id}` });
+    if (res.ok || res.status === 404) forgetPending(job.id);
+  } catch (err) { console.warn('Últimos arquivos:', err); } finally { fetching.delete(job.id); }
+}
+
+/** Na volta à página: busca o que o servidor terminou enquanto ela estava fechada. */
+async function collectPending() {
+  let waiting = false;
+  for (const p of pending()) {
+    try {
+      const res = await fetch(`${API}/api/jobs/${p.id}`);
+      if (res.status === 404) { forgetPending(p.id); continue; }
+      const { job } = await res.json();
+      if (job.status === 'done') await keepFromServer({ id: p.id, outputName: p.name });
+      else if (job.status === 'queued' || job.status === 'running') waiting = true;
+      else forgetPending(p.id);
+    } catch (err) { console.warn('Últimos arquivos:', err); waiting = true; }
+  }
+  if (waiting) setTimeout(collectPending, 5000);
 }
 
 async function cancelJob(entry) {
@@ -922,6 +951,7 @@ function init() {
   });
   window.addEventListener('beforeunload', (e) => { if ([...files.values()].some((x) => isActive(x) && x.job.local)) e.preventDefault(); });
   fetch(`${API}/api/health`).catch(() => {}); // acorda o servidor, para o Drive responder rápido
+  collectPending();
 }
 
 init();

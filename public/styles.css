@@ -28,8 +28,9 @@ header { display: flex; align-items: center; gap: 24px; padding: 18px 40px; }
 .brand img { height: 62px; width: auto; display: block; }
 .brand strong { font-size: 21px; font-weight: 650; letter-spacing: -.015em; white-space: nowrap; }
 nav { display: flex; gap: 4px; margin-left: auto; }
-nav a { padding: 11px 16px; border-radius: 99px; font-weight: 550; color: var(--soft); text-decoration: none; white-space: nowrap; }
-nav a:hover { color: var(--ink); }
+nav a, nav button { padding: 11px 16px; border-radius: 99px; font-weight: 550; color: var(--soft); text-decoration: none; white-space: nowrap; }
+nav a:hover, nav button:hover { color: var(--ink); }
+nav button[hidden] { display: none; }
 nav a[aria-current] { background: var(--card); color: var(--ink); }
 main { overflow-x: clip; flex: 1; width: min(1080px, 100%); margin: 0 auto; padding: 16px 24px 48px; }
 .recent { width: min(1080px, 100%); margin: 0 auto; padding: 0 24px 48px; }
@@ -205,7 +206,9 @@ input[type=range] { flex: 1; width: 100%; min-width: 0; accent-color: var(--go);
   header { padding: 14px 16px; gap: 12px; flex-wrap: wrap; }
   .brand { gap: 12px; } .brand img { height: 44px; } .brand strong { font-size: 19px; }
   nav { width: 100%; margin: 0; }
-  nav a { flex: 1; text-align: center; padding: 11px 9px; font-size: 15px; }
+  nav { flex-wrap: wrap; }
+  nav a, nav button { flex: 1; text-align: center; padding: 11px 9px; font-size: 15px; }
+  nav button { flex-basis: 100%; }
   main { padding: 24px 16px 36px; }
   .recent { padding: 0 16px 36px; }
   .hand, .hand.low, .has-files .hand { width: 112%; margin: 0 -6%; }

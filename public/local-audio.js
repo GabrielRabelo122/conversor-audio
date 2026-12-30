@@ -3,7 +3,7 @@
 import { Engine, parseProgressTime } from './video/engine.js';
 import { describeAudio, encodeArgs } from '/shared/media.js';
 import { convertVideo, listen, canRemux } from './video/pipeline.js';
-import { Native, Unsupported, sweepOutputs } from './video/native.js';
+import { Native, Unsupported } from './video/native.js';
 import { canSplit, planParts, partArgs, sliceFrames } from './mp3-parts.js';
 import { pcmPeaks } from '/wave.js';
 
@@ -216,6 +216,5 @@ export function createLocalAudio({ onStatus }) {
     }
   }
 
-  sweepOutputs();
   return { supports, describe, convert, cancel, requestPeaks };
 }

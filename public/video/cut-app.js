@@ -339,7 +339,7 @@ async function start(half) {
   const j = job;
   clearRun();
   const o = half ? half.o : { ...opts };
-  const r = { busy: true, stopped: false, urls: [], cuts: [], o, vertical: o.dest === 'instagram', mute: half?.mute, seen: half?.seen };
+  const r = { busy: true, stopped: false, urls: [], cuts: [], o, vertical: o.dest === 'instagram', mute: half?.mute, resumed: !!half, seen: half?.seen };
   run = r;
   latest = r;
   $('cutHome').hidden = true; $('cutWork').hidden = false;
@@ -411,7 +411,7 @@ async function makeWhole(r, j) {
   alive(r);
   const url = URL.createObjectURL(file); r.urls.push(url);
   const name = `${baseName(j.video.name)} (som da mesa).mp4`;
-  remember(file, name);
+  remember(file, name, { kind: 'conversao' });
   box(h('div', { class: 'work' }, h('h2', { text: 'Pronto, com o som da mesa' }), h('small', { text: `${clock(j.info.duration)}, ${sizeText(file.size)}` }), h('video', { src: url, controls: true, playsinline: true }),
     h('div', { class: 'acts' }, h('a', { class: 'btn go', href: url, download: name, text: 'Baixar vídeo' }), h('button', { type: 'button', class: 'btn', text: 'Fazer cortes', onclick: () => { opts.goal = 'cortes'; ask(); } }), h('button', { type: 'button', class: 'btn', text: 'Outro vídeo', onclick: leave }))));
 }
@@ -577,7 +577,7 @@ async function render(r, j, c) {
   c.versions = versions;
   for (const v of versions) {
     const blob = c.files[v].blob;
-    keeping = keeping.then(async () => { c.kept[v] = await remember(blob, cutName(c, v, r, j), { replace: c.kept[v] }); keep(r, j); });
+    keeping = keeping.then(async () => { c.kept[v] = await remember(blob, cutName(c, v, r, j), { replace: c.kept[v], kind: 'corte', sameName: r.resumed }); keep(r, j); });
   }
 }
 let keeping = Promise.resolve(); // um de cada vez, na ordem

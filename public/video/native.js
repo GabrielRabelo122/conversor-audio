@@ -48,10 +48,10 @@ export class Native {
 
 const fresh = () => `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-/** Apaga vídeos prontos de visitas antigas (mais de um dia), guardados no espaço privado do navegador. */
-export async function sweepOutputs() {
+/** Apaga vídeos prontos de visitas antigas (mais de um dia) que não estão em `keep` (os últimos arquivos). */
+export async function sweepOutputs(keep) {
   try {
     const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('saidas');
-    for await (const name of dir.keys()) if (Date.now() - parseInt(name, 10) > 864e5) await dir.removeEntry(name).catch(() => {});
+    for await (const name of dir.keys()) if (!keep.has(name) && Date.now() - parseInt(name, 10) > 864e5) await dir.removeEntry(name).catch(() => {});
   } catch { /* nada guardado, ou navegador sem esse recurso */ }
 }
