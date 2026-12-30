@@ -4,6 +4,19 @@
 
 export const SAMPLE_RATE = 16000;
 
+/**
+ * Até onde ouvir depois de um corte. O Whisper trabalha em janelas de 30 s que andam de 20 em 20:
+ * passar um segundo de uma janela custa uma passada inteira a mais. Por isso a folga para terminar a
+ * frase (até `look` s) encolhe, nunca abaixo de `minLook`, quando isso evita a passada extra.
+ * `limit` é o teto (fim do vídeo ou começo do próximo corte).
+ */
+export function listenEnd(start, end, limit, { look = 8, minLook = 3 } = {}) {
+  const want = Math.min(limit, end + look);
+  const least = Math.min(limit, end + minLook);
+  const extra = Math.max(0, Math.ceil((least - start - 30) / 20)); // janelas além da primeira
+  return Math.min(want, Math.max(least, start + 30 + 20 * extra - 0.2));
+}
+
 function toFloat(x) {
   // cópia própria: o worker recebe o buffer por transferência, e um subarray transferido
   // desanexaria o array inteiro

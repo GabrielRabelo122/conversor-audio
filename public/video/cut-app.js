@@ -4,7 +4,7 @@ import { Native } from './native.js';
 import { probeMedia, runSync, listen, isSlow, exportCut, exportWhole } from './pipeline.js';
 import { detectPauses, pickCuts, endOnSentence } from './planner-cuts.js';
 import { firstPhrase, slugify, toVideoTimeline } from './transcript.js';
-import { transcribeAudio, SAMPLE_RATE } from './transcribe-core.js';
+import { transcribeAudio, listenEnd, SAMPLE_RATE } from './transcribe-core.js';
 import { createTranscriber } from './transcribe-client.js';
 import { buildCaptions, drawCaption, cleanLook, styleLook, fontUrl, fontFamily, logoSpot, FONTS, MARKS, STYLES, COLORS } from './captions.js';
 import { fetchDriveFile } from './drive-link.js';
@@ -529,7 +529,7 @@ async function hear(r, j, c) {
     const rate = useSound ? j.sync.rate : 1;
     const offset = useSound ? j.sync.offsetSec : 0;
     // Ouve um pouco além do fim, para poder terminar numa frase completa.
-    const after = Math.min(j.info.duration, c.end + 8, ...r.cuts.filter((o) => o !== c && o.start >= c.end - 0.5).map((o) => o.start));
+    const after = listenEnd(c.start, c.end, Math.min(j.info.duration, ...r.cuts.filter((o) => o !== c && o.start >= c.end - 0.5).map((o) => o.start)));
     const from = Math.max(0, offset + rate * c.start);
     const len = offset + rate * after - from;
     if (len < 0.5) return;

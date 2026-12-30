@@ -46,3 +46,23 @@ test('Float32 de entrada não é desanexado ao copiar a parte', async () => {
   assert.deepEqual(seen, [true]);
   assert.equal(f.length, SAMPLE_RATE * 10);
 });
+
+test('listenEnd: não abre outra janela de 30 s só para ouvir a folga', async () => {
+  const { listenEnd } = await import('../public/video/transcribe-core.js');
+  const windows = (len) => 1 + Math.max(0, Math.ceil((len - 30) / 20));
+  // corte de 23 s: com a folga cheia seriam 31 s, ou seja, duas passadas
+  assert.equal(listenEnd(100, 123, 1000), 129.8);
+  assert.equal(windows(listenEnd(100, 123, 1000) - 100), 1);
+  // corte curto: a folga continua inteira
+  assert.equal(listenEnd(0, 15, 1000), 23);
+  // corte de 45 s: duas janelas em vez de três
+  assert.equal(windows(listenEnd(0, 45, 1000)), 2);
+  // nunca menos que a folga mínima, nem além do teto
+  assert.equal(listenEnd(0, 29, 1000), 37);
+  assert.equal(listenEnd(0, 20, 22), 22);
+  for (let len = 15; len <= 180; len += 0.7) {
+    const after = listenEnd(0, len, 1000);
+    assert.ok(after >= len + 3 - 1e-9 && after <= len + 8 + 1e-9, `${len}`);
+    assert.equal(windows(after), windows(len + 3), `${len}`);
+  }
+});
