@@ -170,7 +170,9 @@ input[type=range] { flex: 1; width: 100%; min-width: 0; accent-color: var(--go);
 .screen.flat { aspect-ratio: 16/9; }
 .screen video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .screen.flat video { object-fit: contain; background: #000; }
-.screen img { position: absolute; }
+.screen img { position: absolute; cursor: grab; touch-action: none; user-select: none; z-index: 2; }
+.screen img:active { cursor: grabbing; }
+.look .tip { display: block; color: var(--soft); font-size: 14px; margin-top: 8px; text-align: center; }
 .cap { position: absolute; inset: 0; width: 100%; height: 100%; }
 .look label { display: block; font-size: 14px; color: var(--soft); margin-top: 10px; }
 .f-montserrat { font-family: 'Legenda montserrat'; } .f-poppins { font-family: 'Legenda poppins'; } .f-anton { font-family: 'Legenda anton'; } .f-bebas { font-family: 'Legenda bebas'; } .f-lora { font-family: 'Legenda lora'; }

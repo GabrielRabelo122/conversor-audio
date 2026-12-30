@@ -1,7 +1,7 @@
 // Motor rápido: usa os codecs do próprio computador (WebCodecs), fora da tela principal.
 // Quem chama é native.js. Se algo não for suportado, o FFmpeg em WebAssembly assume.
 import { Input, ALL_FORMATS, BlobSource, AudioSampleSink, VideoSampleSink, Output, Mp4OutputFormat, MovOutputFormat, MkvOutputFormat, WebMOutputFormat, BufferTarget, StreamTarget, CanvasSource, EncodedPacketSink, EncodedVideoPacketSource, AudioSample, AudioSampleSource, Conversion, canEncodeVideo, canEncodeAudio } from '/vendor/mediabunny/mediabunny.min.js';
-import { captionAt, drawCaption, fontFamily, logoSpot } from './captions.js';
+import { captionAt, drawCaption, fontFamily } from './captions.js';
 
 const open = (file) => new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
 /** Começo do arquivo. Horário negativo é só a folga do codificador de som: não conta. */
@@ -110,7 +110,7 @@ async function pcm({ file, ...o }) {
  * Corte pronto, só a imagem: enquadra, põe logo e legenda. Lê o vídeo uma vez e gera todas as versões juntas.
  * versions: [{ captions | null }]. Devolve um MP4 por versão.
  */
-async function cut({ file, start, end, vertical, frame, width, height, bitrate, logo, font, fontKey, look, versions }) {
+async function cut({ file, start, end, vertical, frame, width, height, bitrate, logo, spot, font, fontKey, look, versions }) {
   const input = open(file);
   try {
     const track = await input.getPrimaryVideoTrack();
@@ -135,7 +135,6 @@ async function cut({ file, start, end, vertical, frame, width, height, bitrate, 
     const [dw, dh] = [sw * k, sh * k];
     const dx = vertical ? (width - dw) * frame : (width - dw) / 2;
     const dy = (height - dh) / 2;
-    const spot = logoSpot(vertical);
     const lw = Math.round(width * spot.width);
     const len = end - start;
     const design = vertical ? 1080 : 1920;
@@ -150,7 +149,7 @@ async function cut({ file, start, end, vertical, frame, width, height, bitrate, 
       base.ctx.fillStyle = '#000'; base.ctx.fillRect(0, 0, width, height);
       base.ctx.imageSmoothingQuality = 'high';
       s.draw(base.ctx, dx, dy, dw, dh);
-      if (mark) base.ctx.drawImage(mark, width - lw - Math.round(width * spot.right), Math.round(height * spot.top), lw, (lw * mark.height) / mark.width);
+      if (mark) base.ctx.drawImage(mark, Math.round(width * spot.left), Math.round(height * spot.top), lw, (lw * mark.height) / mark.width);
       const next = Math.min(len - gap, Math.max(s.duration || 0, 1 / 60));
       s.close();
       for (const o of outs.slice(1)) o.ctx.drawImage(base.canvas, 0, 0);

@@ -189,7 +189,7 @@ export const buildMuxArgs = ({ video, sound, dur, out }) => ['-v', 'error', '-i'
  * Caminho compatível (sem os codecs do computador): enquadra, põe o logo e a legenda com o FFmpeg.
  * vertical: 1080x1920 (Instagram); senão 16:9 (YouTube). frame: 0 (esquerda) a 1 (direita). sound: PCM; captions: lista do concat.
  */
-export function buildCutArgs({ video, sound, start, end, vertical, frame = 0.5, info = {}, logo, captions, out }) {
+export function buildCutArgs({ video, sound, start, end, vertical, frame = 0.5, info = {}, logo, spot = logoSpot(vertical), captions, out }) {
   const dur = end - start;
   const { width: w, height: h } = cutSize(vertical, info);
   const args = ['-v', 'error', '-stats', '-ss', f3(start), '-t', f3(dur + 0.2), '-i', video];
@@ -206,9 +206,8 @@ export function buildCutArgs({ video, sound, start, end, vertical, frame = 0.5, 
   const filters = [];
   let chain = `[0:v:0]${v.join(',')}`;
   if (l) {
-    const spot = logoSpot(vertical);
     filters.push(`[${l}:v]scale=${Math.round(w * spot.width)}:-1[logo]`);
-    chain += `[quadro];[quadro][logo]overlay=W-w-${Math.round(w * spot.right)}:${Math.round(h * spot.top)}`;
+    chain += `[quadro];[quadro][logo]overlay=${Math.round(w * spot.left)}:${Math.round(h * spot.top)}`;
   }
   if (c) chain += `[base];[base][${c}:v]overlay=0:0`;
   filters.push(`${chain},format=yuv420p[v]`);
@@ -275,7 +274,7 @@ export const isSlow = (file) => slow.has(file);
  * Gera um corte e devolve os bytes do MP4 de cada versão. versions: [{ captions | null }]; sound: PCM estéreo 48 kHz ou null.
  * logo: bytes do PNG; font: { bytes }.
  */
-export async function exportCut(native, engine, videoFile, cut, { onProgress, versions, sound, logo, font, look, vertical, frame, info }) {
+export async function exportCut(native, engine, videoFile, cut, { onProgress, versions, sound, logo, spot = logoSpot(vertical), font, look, vertical, frame, info }) {
   const dur = cut.end - cut.start;
   const size = cutSize(vertical, info);
   const made = [];
@@ -285,7 +284,7 @@ export async function exportCut(native, engine, videoFile, cut, { onProgress, ve
   try {
     try {
       if (slow.has(videoFile)) throw new Unsupported();
-      const pics = await native.cut({ file: videoFile, start: cut.start, end: cut.end, vertical, frame, ...size, logo, font: font?.bytes, fontKey: look?.font, look, versions }, { onProgress: (f) => onProgress?.(f * 0.97) });
+      const pics = await native.cut({ file: videoFile, start: cut.start, end: cut.end, vertical, frame, ...size, logo, spot, font: font?.bytes, fontKey: look?.font, look, versions }, { onProgress: (f) => onProgress?.(f * 0.97) });
       for (const p of pics) {
         const pic = temp('mp4');
         await engine.writeFile(pic, new Uint8Array(p));
@@ -305,7 +304,7 @@ export async function exportCut(native, engine, videoFile, cut, { onProgress, ve
       if (logo) await engine.writeFile('/logo.png', logo.slice());
       for (const [i, v] of versions.entries()) {
         pics = v.captions ? await captionImages(engine, v.captions, { ...size, vertical, look, font, dur }) : null;
-        const r = await engine.exec(buildCutArgs({ video: mv.path, sound: wav, start: cut.start, end: cut.end, vertical, frame, info, logo: logo && '/logo.png', captions: pics?.list, out }), {
+        const r = await engine.exec(buildCutArgs({ video: mv.path, sound: wav, start: cut.start, end: cut.end, vertical, frame, info, logo: logo && '/logo.png', spot, captions: pics?.list, out }), {
           onLine: (line) => { const t = parseProgressTime(line); if (t != null) onProgress?.(Math.min(1, (i + t / dur) / versions.length)); },
         });
         if (r.code !== 0) throw new Error('Não consegui gerar este corte.\n' + r.log.split('\n').slice(-6).join('\n'));

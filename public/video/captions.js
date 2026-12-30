@@ -56,10 +56,24 @@ export const LETTER = -0.01; // espaçamento entre letras: -1%
 export const LINE = 0.97; // entre linhas: -3%
 
 /**
- * Lugar do logo, em fração da imagem: canto de cima, à direita.
- * No Instagram ele desce para não ficar embaixo da faixa do aplicativo nem ser cortado na grade do perfil.
+ * Onde o logo pode ficar, em fração da imagem. No Instagram, fora das faixas que o aplicativo cobre
+ * (em cima e embaixo) e que a grade do perfil corta.
  */
-export const logoSpot = (vertical) => (vertical ? { width: 0.25, right: 0.055, top: 0.135 } : { width: 0.12, right: 0.03, top: 0.05 });
+const LOGO_AREA = { em_pe: { left: 0.055, right: 0.055, top: 0.135, bottom: 0.17 }, deitado: { left: 0.03, right: 0.03, top: 0.05, bottom: 0.05 } };
+export const LOGO_SIZES = { p: ['Pequeno', 0.75], m: ['Médio', 1], g: ['Grande', 1.4] };
+const RATIO = 258 / 540; // altura ÷ largura do arquivo do logo
+
+/**
+ * Largura e canto superior esquerdo do logo. logoX e logoY vão de 0 a 1 dentro da área permitida;
+ * sem escolha, fica no canto de cima, à direita.
+ */
+export function logoSpot(vertical, { logoX = 1, logoY = 0, logoSize = 'm' } = {}) {
+  const a = LOGO_AREA[vertical ? 'em_pe' : 'deitado'];
+  const width = (vertical ? 0.25 : 0.12) * (LOGO_SIZES[logoSize] || LOGO_SIZES.m)[1];
+  const height = width * RATIO * (vertical ? 9 / 16 : 16 / 9);
+  const unit = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+  return { width, height, left: a.left + unit(logoX) * (1 - a.left - a.right - width), top: a.top + unit(logoY) * (1 - a.top - a.bottom - height) };
+}
 
 /** Medidas da legenda para o formato e a fonte. y: centro do bloco. */
 export function layoutFor(vertical, key = 'montserrat', big = false) {

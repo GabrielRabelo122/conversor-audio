@@ -6,7 +6,7 @@ import { detectPauses, pickCuts, endOnSentence } from './planner-cuts.js';
 import { firstPhrase, slugify, toVideoTimeline } from './transcript.js';
 import { transcribeAudio, listenEnd, SAMPLE_RATE } from './transcribe-core.js';
 import { createTranscriber } from './transcribe-client.js';
-import { buildCaptions, drawCaption, cleanLook, styleLook, fontUrl, fontFamily, logoSpot, FONTS, MARKS, STYLES, COLORS } from './captions.js';
+import { buildCaptions, drawCaption, cleanLook, styleLook, fontUrl, fontFamily, logoSpot, LOGO_SIZES, FONTS, MARKS, STYLES, COLORS } from './captions.js';
 import { fetchDriveFile } from './drive-link.js';
 import { makeZip } from './zip.js';
 import { getModel, modelProgress, onModel } from './model-store.js';
@@ -21,7 +21,7 @@ const MAX_ZIP = 7e8;
 const CHECK_SEC = 12; // prévia para conferir o som
 
 const opts = {
-  goal: 'cortes', dest: 'instagram', n: 5, len: 'medio', caption: 'com', logo: true, frame: 0.5,
+  goal: 'cortes', dest: 'instagram', n: 5, len: 'medio', caption: 'com', logo: true, logoX: 1, logoY: 0, logoSize: 'm', frame: 0.5,
   ...(() => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } })(),
 };
 Object.assign(opts, cleanLook(opts));
@@ -189,10 +189,48 @@ function lookBox() {
     video.style.objectPosition = `${opts.frame * 100}% 50%`;
   }
   const logo = opts.logo ? h('img', { src: '/brand/logo-video.png', alt: '' }) : null;
-  if (logo) for (const [k, f] of Object.entries(logoSpot(v))) logo.style[k] = `${f * 100}%`;
+  if (logo) { placeLogo(logo, v); dragLogo(logo, v); }
   const cap = opts.caption !== 'sem' ? captionPreview(v) : null;
   return h('div', { class: `look${v ? '' : ' flat'}` }, h('div', { class: `screen${v ? '' : ' flat'}`, id: 'preview' }, video, logo, cap),
+    logo ? h('small', { class: 'tip', text: 'Arraste o logo para onde quiser' }) : null,
     v && wide ? h('label', {}, 'Arraste para enquadrar quem fala', h('input', { type: 'range', id: 'frame', min: 0, max: 100, value: Math.round(opts.frame * 100), 'data-key': 'quadro', oninput: (e) => { opts.frame = e.target.value / 100; if (video) video.style.objectPosition = `${e.target.value}% 50%`; } })) : null);
+}
+
+function placeLogo(img, v) {
+  const s = logoSpot(v, opts);
+  for (const k of ['left', 'top', 'width']) img.style[k] = `${s[k] * 100}%`;
+}
+
+/** Leva o logo com o dedo ou o mouse, sempre dentro da área que aparece no vídeo publicado. */
+function dragLogo(img, v) {
+  img.draggable = false;
+  img.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    img.setPointerCapture(e.pointerId);
+    const screen = img.parentElement.getBoundingClientRect();
+    const own = img.getBoundingClientRect();
+    const grab = [e.clientX - own.left, e.clientY - own.top];
+    // Quanto do quadro cada ponta da área representa.
+    const [a, b] = [logoSpot(v, { ...opts, logoX: 0, logoY: 0 }), logoSpot(v, { ...opts, logoX: 1, logoY: 1 })];
+    const unit = (x) => Math.round(Math.max(0, Math.min(1, x)) * 1000) / 1000;
+    const move = (ev) => {
+      opts.logoX = unit(((ev.clientX - grab[0] - screen.left) / screen.width - a.left) / (b.left - a.left));
+      opts.logoY = unit(((ev.clientY - grab[1] - screen.top) / screen.height - a.top) / (b.top - a.top));
+      placeLogo(img, v);
+    };
+    const end = () => { img.removeEventListener('pointermove', move); save(); refreshSheet(); };
+    img.addEventListener('pointermove', move);
+    img.addEventListener('lostpointercapture', end, { once: true });
+  });
+}
+
+const PLACES = [['0,0', 'Alto, esquerda'], ['0.5,0', 'Alto, meio'], ['1,0', 'Alto, direita'], ['0,1', 'Baixo, esquerda'], ['0.5,1', 'Baixo, meio'], ['1,1', 'Baixo, direita']];
+
+/** Posição e tamanho do logo, para quem prefere tocar num botão. */
+function logoOptions(set) {
+  const place = choices('Posição do logo', PLACES, `${opts.logoX},${opts.logoY}`, (k) => { [opts.logoX, opts.logoY] = k.split(',').map(Number); save(); refreshSheet(); }, { key: 'posicao' });
+  return [h('h3', { text: 'Onde fica o logo' }), place,
+    h('h3', { text: 'Tamanho do logo' }), choices('Tamanho do logo', Object.entries(LOGO_SIZES).map(([k, [name]]) => [k, name]), opts.logoSize, (k) => set('logoSize', k))];
 }
 
 const SAMPLE = { start: 0, end: 3, text: 'A *graça* de Deus é para você' };
@@ -248,6 +286,8 @@ function ask() {
     const out = [
       h('h2', { text: 'Para onde vão os cortes?' }),
       choices('Destino', [['instagram', 'Instagram', 'em pé, 9:16', h('span', { class: 'shape' })], ['youtube', 'YouTube', 'deitado, 16:9', h('span', { class: 'shape flat' })]], opts.dest, (v) => set('dest', v), { cols: 2 }),
+      toggle('Logo da Conviva no vídeo', 'Escolha o lugar e o tamanho', opts.logo, (v) => set('logo', v), 'logo'),
+      ...(opts.logo ? logoOptions(set) : []),
       h('h2', { text: 'Quantos cortes você quer?' }),
       h('div', { class: 'count' }, h('button', { type: 'button', 'aria-label': 'Menos um', 'data-key': 'menos', text: '−', onclick: () => set('n', Math.max(1, opts.n - 1)) }), h('output', { id: 'cutCount', text: opts.n }),
         h('button', { type: 'button', 'aria-label': 'Mais um', 'data-key': 'mais', text: '+', onclick: () => set('n', Math.min(20, opts.n + 1)) }), long ? h('span', { text: `de um vídeo de ${clock(long)}` }) : null),
@@ -270,7 +310,6 @@ function ask() {
           toggle('Contorno nas letras', '', opts.outline, (v) => set('outline', v), 'contorno'), toggle('Sombra', '', opts.shadow, (v) => set('shadow', v), 'sombra'),
           toggle('Faixa escura atrás', '', opts.band, (v) => set('band', v), 'faixa'), toggle('Tudo em maiúsculas', '', opts.upper, (v) => set('upper', v), 'maiusculas'), toggle('Letra maior', '', opts.big, (v) => set('big', v), 'maior')));
     }
-    out.push(toggle('Logo da Conviva no vídeo', vertical() ? 'No alto, onde o Instagram não cobre' : 'No canto de cima, à direita', opts.logo, (v) => set('logo', v), 'logo'));
     return out;
   };
   openSheet({
@@ -562,7 +601,7 @@ async function render(r, j, c) {
   if (r.o.caption !== 'sem' && !c.captions?.length && !c.note) c.note = r.mute ? 'Saiu sem legenda, como você pediu.' : 'Sem fala neste trecho: saiu sem legenda.';
   const made = await exportCut(native, engine, j.video.file, c, {
     versions: versions.map((v) => ({ captions: v === 'com' ? c.captions : null })), sound: await soundOf(j, c),
-    vertical: r.vertical, frame: r.o.frame, info: j.info, logo: r.logo, font: r.font, look: cleanLook(r.o),
+    vertical: r.vertical, frame: r.o.frame, info: j.info, logo: r.logo, spot: logoSpot(r.vertical, r.o), font: r.font, look: cleanLook(r.o),
     onProgress: (f) => { c.pct = f; tickCut(c); },
   });
   alive(r);

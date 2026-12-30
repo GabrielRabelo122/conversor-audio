@@ -59,6 +59,26 @@ async function computer() {
   await p.click('[data-key="Legenda:duas"]');
   for (let i = 0; i < 3; i++) await p.click('[data-key=menos]');
   check('quantidade de cortes', await p.textContent('#cutCount') === '2' && /Gerar 2 cortes/.test(await p.textContent('#sheetGo')));
+  // Logo: botões de posição, tamanho e arrastar na prévia.
+  const spot = () => p.evaluate(() => { const i = document.querySelector('#preview img').getBoundingClientRect(); const s = document.querySelector('#preview').getBoundingClientRect(); return { x: (i.left - s.left) / s.width, y: (i.top - s.top) / s.height, w: i.width / s.width }; });
+  const start = await spot();
+  await p.click('[data-key="posicao:0,1"]');
+  const low = await spot();
+  await p.click('[data-key="logoSize:g"], [data-key="Tamanho do logo:g"]');
+  const big = await spot();
+  check('logo muda de lugar e de tamanho', low.x < 0.1 && low.y > 0.6 && big.w > low.w * 1.3, JSON.stringify([start, low, big]));
+  const box = await p.locator('#preview img').boundingBox();
+  const screen = await p.locator('#preview').boundingBox();
+  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await p.mouse.down();
+  await p.mouse.move(screen.x + screen.width + 50, screen.y - 50, { steps: 5 });
+  await p.mouse.up();
+  const dragged = await spot();
+  check('arrastar leva o logo, sem sair da área', Math.abs(dragged.x + dragged.w - 0.945) < 0.01 && Math.abs(dragged.y - 0.135) < 0.01, JSON.stringify(dragged));
+  await p.click('[data-key="posicao:0,1"]');
+  await t.shot(p, 'logo');
+  await p.click('[data-key="posicao:1,0"]');
+  await p.click('[data-key="Tamanho do logo:m"]');
   const look = () => p.evaluate(() => JSON.parse(document.querySelector('.cap').dataset.look));
   /** Há pontos desta cor na amostra? */
   const painted = (rgb) => p.waitForFunction(([r, g, b]) => { const c = document.querySelector('.cap'); if (!c?.dataset.drawn) return false; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 250 && Math.abs(d[i] - r) + Math.abs(d[i + 1] - g) + Math.abs(d[i + 2] - b) < 12) n++; return n > 60; }, rgb, { timeout: 5000 }).then(() => true, () => false);

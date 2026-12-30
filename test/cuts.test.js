@@ -73,7 +73,7 @@ test('aparência: valores estranhos voltam ao padrão, e o contraste é garantid
 
 test('caminho compatível: em pé recorta e baixa o logo; deitado respeita o tamanho da origem', () => {
   const v = buildCutArgs({ video: 'v', sound: 's', start: 10, end: 40, vertical: true, frame: 0.2, info: { fps: 60, width: 1920, height: 1080 }, logo: 'l', captions: 'c', out: 'o' }).join(' ');
-  assert.match(v, /scale=1080:1920.*fps=30.*overlay=W-w-59:259\[base\];\[base\]\[3:v\]overlay=0:0/);
+  assert.match(v, /scale=1080:1920.*fps=30.*overlay=751:259\[base\];\[base\]\[3:v\]overlay=0:0/);
   assert.match(v, /-map 1:a:0/);
   const h = buildCutArgs({ video: 'v', start: 0, end: 30, vertical: false, info: { width: 1280, height: 720 }, out: 'o' }).join(' ');
   assert.match(h, /scale=1280:720/);
